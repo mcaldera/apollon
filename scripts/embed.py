@@ -47,12 +47,22 @@ def main():
         from apollon.data.fairface import SPLITS, load_split
 
         splits = {s: load_split(s, paths.PROCESSED / args.dataset).images for s in SPLITS}
+    elif args.dataset == "wikidata":
+        import json
+
+        from apollon.data.wikidata import OUT_DIR
+
+        info = json.loads((OUT_DIR / "images.json").read_text())
+        splits = {"all": np.memmap(OUT_DIR / "images.u8", dtype=np.uint8, mode="r", shape=tuple(info["shape"]))}
     else:
         raise ValueError(args.dataset)
 
     for name in args.backbones:
         od = paths.EMBEDDINGS / args.dataset / name
-        if not args.overwrite and all((od / f"{s}.npy").exists() for s in splits):
+        if not args.overwrite and all(
+            (od / f"{s}.npy").exists() and len(np.load(od / f"{s}.npy", mmap_mode="r")) == len(v)
+            for s, v in splits.items()
+        ):
             print(f"[skip] {name}")
             continue
         od.mkdir(parents=True, exist_ok=True)
