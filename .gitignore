@@ -1,0 +1,13 @@
+# large stuff lives on /data/tmp/apollon (see README)
+data
+.venv
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+wandb/
+*.onnx
+*.pt
+*.safetensors
+.env
+.ipynb_checkpoints/
