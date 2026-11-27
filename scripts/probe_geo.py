@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -95,6 +96,62 @@ def evaluate(p: dict, y: dict, cells: GeoCells, meta_ev: pd.DataFrame) -> dict:
     return r
 
 
+@dataclass
+class GeoTask:
+    meta: pd.DataFrame
+    lab: dict  # name -> (classes, y)
+    cells: GeoCells
+    cell_t: np.ndarray  # (N, n_cells) smoothed geocell targets
+    tr: pd.Series
+    va: pd.Series
+    te: pd.Series
+
+    @property
+    def y(self) -> dict[str, np.ndarray]:
+        return {k: v[1] for k, v in self.lab.items()}
+
+    @property
+    def sizes(self) -> dict[str, int]:
+        return {k: len(v[0]) for k, v in self.lab.items()} | {"geocell": len(self.cells)}
+
+
+def setup(min_country: int = 30, n_cells: int = 1000, fit_cells: bool = True) -> GeoTask:
+    """Labels, geocells (fit on train and saved, or loaded from the last fit) and soft cell targets."""
+    meta = pd.read_parquet(OUT_DIR / "meta.parquet")
+    lab = labels(meta, min_country)
+    tr, va, te = (meta.split == s for s in ("train", "val", "test"))
+    path = OUT_DIR / f"geocells_k{n_cells}.json"
+    if fit_cells:
+        cells = GeoCells.fit(meta.lat[tr], meta.lon[tr], k=n_cells)
+        cells.save(path)
+    else:
+        cells = GeoCells.load(path)
+    idx, pt = smooth_targets(cells, meta.lat.to_numpy(), meta.lon.to_numpy())
+    cell_t = np.zeros((len(meta), len(cells)), np.float32)
+    np.put_along_axis(cell_t, idx, pt, 1)
+    return GeoTask(meta, lab, cells, cell_t, tr, va, te)
+
+
+def select_and_predict(task: GeoTask, X: np.ndarray, kind: str, wds) -> tuple[float, dict]:
+    """Standardize on train, pick weight decay on val (country acc + acc@750km), refit, predict test."""
+    tr, va, te = task.tr, task.va, task.te
+    mu, sd = X[tr].mean(0), X[tr].std(0) + 1e-6
+    Xg = torch.from_numpy((X - mu) / sd).float().cuda()
+    Y = {k: torch.from_numpy(v).long().cuda() for k, v in task.y.items()}
+    T = torch.from_numpy(task.cell_t).cuda()
+    trI, vaI, teI = (torch.from_numpy(np.where(m)[0]).cuda() for m in (tr, va, te))
+    Ytr = {k: v[trI] for k, v in Y.items()}
+    best = None
+    for wd in wds:
+        p = train(Xg[trI], Ytr, T[trI], task.sizes, Xg[vaI], kind, wd)
+        r = evaluate(p, {k: v[va.to_numpy()] for k, v in task.y.items()}, task.cells, task.meta[va])
+        score = r["country/acc"] + r["geo/acc@750km"]
+        if best is None or score > best[0]:
+            best = (score, wd)
+    wd = best[1]
+    return wd, train(Xg[trI], Ytr, T[trI], task.sizes, Xg[teI], kind, wd)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backbones", nargs="+", required=True)
@@ -105,39 +162,20 @@ def main():
     ap.add_argument("--race-from", default="clip_l14", help="FairFace probe used for the race7->geo baseline")
     args = ap.parse_args()
 
-    meta = pd.read_parquet(OUT_DIR / "meta.parquet")
-    lab = labels(meta, args.min_country)
-    tr, va, te = (meta.split == s for s in ("train", "val", "test"))
-    cells = GeoCells.fit(meta.lat[tr], meta.lon[tr], k=args.cells)
-    cells.save(OUT_DIR / f"geocells_k{args.cells}.json")
-    idx, pt = smooth_targets(cells, meta.lat.to_numpy(), meta.lon.to_numpy())
-    cell_t = np.zeros((len(meta), len(cells)), np.float32)
-    np.put_along_axis(cell_t, idx, pt, 1)
-    sizes = {k: len(v[0]) for k, v in lab.items()} | {"geocell": len(cells)}
+    task = setup(args.min_country, args.cells)
+    meta, lab, cells, cell_t, tr, va, te = task.meta, task.lab, task.cells, task.cell_t, task.tr, task.va, task.te
+    sizes = task.sizes
     print(
         f"n={len(meta):,} train={tr.sum():,} val={va.sum():,} test={te.sum():,} | cells={len(cells)} "
         f"countries={sizes['country']} subregions={sizes['subregion']}"
     )
     outdir = paths.RUNS / "probes_geo"
     outdir.mkdir(parents=True, exist_ok=True)
-    yt = {k: v[1] for k, v in lab.items()}
+    yt = task.y
 
     def run_inputs(name, X):
-        mu, sd = X[tr].mean(0), X[tr].std(0) + 1e-6
-        Xg = torch.from_numpy((X - mu) / sd).float().cuda()
-        Y = {k: torch.from_numpy(v).long().cuda() for k, v in yt.items()}
-        T = torch.from_numpy(cell_t).cuda()
-        trI, vaI, teI = (torch.from_numpy(np.where(m)[0]).cuda() for m in (tr, va, te))
         for kind in args.heads:
-            best = None
-            for wd in args.wds:
-                p = train(Xg[trI], {k: v[trI] for k, v in Y.items()}, T[trI], sizes, Xg[vaI], kind, wd)
-                r = evaluate(p, {k: v[va.to_numpy()] for k, v in yt.items()}, cells, meta[va])
-                score = r["country/acc"] + r["geo/acc@750km"]
-                if best is None or score > best[0]:
-                    best = (score, wd)
-            wd = best[1]
-            p = train(Xg[trI], {k: v[trI] for k, v in Y.items()}, T[trI], sizes, Xg[teI], kind, wd)
+            wd, p = select_and_predict(task, X, kind, args.wds)
             r = {
                 "backbone": name,
                 "head": kind,
