@@ -28,7 +28,7 @@ import torch
 
 from apollon import paths
 from apollon.data.wikidata import OUT_DIR
-from apollon.faces.align import CROP_PRESETS, template
+from apollon.faces.mask import GRAY, face_ellipse
 from apollon.tracking import init_run
 
 sys.path.insert(0, str(paths.REPO_ROOT / "scripts"))
@@ -36,17 +36,6 @@ from embed import embed_split  # noqa: E402
 from probe_geo import GeoTask, evaluate, select_and_predict, setup  # noqa: E402
 
 DECADES = [(1900, 1940), (1940, 1960), (1960, 1980), (1980, 2030)]
-GRAY = 128
-
-
-def face_ellipse(out_size: int = 256) -> np.ndarray:
-    """Boolean (S, S) mask of the inner face (brow..chin, cheek..cheek) in the aligned 'loose' crop."""
-    t = template(**CROP_PRESETS["loose"])
-    iod = float(np.linalg.norm(t[1] - t[0]))
-    cx = t[:, 0].mean()
-    cy = (t[:2, 1].mean() + t[3:, 1].mean()) / 2 - 0.05 * iod
-    yy, xx = np.mgrid[:out_size, :out_size]
-    return ((xx - cx) / (1.15 * iod)) ** 2 + ((yy - cy) / (1.55 * iod)) ** 2 <= 1
 
 
 class Masked:
@@ -186,7 +175,7 @@ def main():
 
         info = json.loads((OUT_DIR / "images.json").read_text())
         imgs = np.memmap(OUT_DIR / "images.u8", dtype=np.uint8, mode="r", shape=tuple(info["shape"]))
-        face = face_ellipse(imgs.shape[1])
+        face = face_ellipse(info["preset"])
         model = None
         for variant, gray_where in (("faceonly", ~face), ("context", face)):
             f = paths.EMBEDDINGS / f"wikidata_{variant}" / args.backbone / "all.npy"
