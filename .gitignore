@@ -1,5 +1,5 @@
 # large stuff lives on /data/tmp/apollon (see README)
-data
+/data
 .venv
 __pycache__/
 *.pyc

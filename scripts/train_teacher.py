@@ -6,6 +6,7 @@ as augmentation. Selection on Wikidata val (face-only by default) and a FairFace
 numbers on Wikidata test (full / face-only / context-only) and FairFace validation.
 
 uv run python scripts/train_teacher.py configs/teacher_clip_l14.yaml [key=value ...] [--resume]
+Wikidata version: $APOLLON_WIKIDATA (default "wikidata"); stored in the checkpoint as `wiki_dataset`.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from torch.utils.data import DataLoader, Dataset, RandomSampler, WeightedRandomS
 
 from apollon import paths
 from apollon.data.fairface import AGES, GENDERS, RACES, load_split
+from apollon.data.wikidata import DATASET as WIKI_DATASET
 from apollon.data.wikidata import OUT_DIR as WIKI_DIR
 from apollon.eval.metrics import ece, off_by_one
 from apollon.faces.mask import GRAY, face_ellipse
@@ -36,6 +38,7 @@ from apollon.tracking import init_run
 from apollon.train.augment import AugConfig, to_input
 
 sys.path.insert(0, str(paths.REPO_ROOT / "scripts"))
+from probe_geo import cells_name  # noqa: E402
 from probe_geo import evaluate as geo_evaluate  # noqa: E402
 from probe_geo import setup as geo_setup  # noqa: E402
 
@@ -65,6 +68,18 @@ def forever(loader):
         yield from loader
 
 
+def fairface_holdout(n: int, seed: int, frac: float) -> tuple[np.ndarray, np.ndarray]:
+    """(holdout_idx, train_idx) of FairFace-train. The holdout is not used for model selection (score() is
+    Wikidata-only), so it doubles as the FairFace calibration set in Phase 4."""
+    perm = np.random.default_rng(seed).permutation(n)
+    n_val = int(n * frac)
+    return np.sort(perm[:n_val]), np.sort(perm[n_val:])
+
+
+def max_nonphoto(cfg) -> float | None:
+    return cfg.data.get("max_nonphoto", None)
+
+
 class Data:
     """All images, labels and splits, with labels as GPU tensors indexed by memmap row."""
 
@@ -73,16 +88,14 @@ class Data:
         # --- FairFace: train (minus a holdout for selection) / validation (= test)
         ff_tr, self.ff_test = load_split("train"), load_split("validation")
         self.ff_train = ff_tr
-        perm = np.random.default_rng(cfg.seed).permutation(len(ff_tr))
-        n_val = int(len(perm) * cfg.data.fairface_val_frac)
-        self.ff_val_idx, self.ff_tr_idx = np.sort(perm[:n_val]), np.sort(perm[n_val:])
+        self.ff_val_idx, self.ff_tr_idx = fairface_holdout(len(ff_tr), cfg.seed, cfg.data.fairface_val_frac)
         self.ff_y = {t: torch.from_numpy(ff_tr.meta[t].to_numpy()).long().to(dev) for t in ("race", "gender", "age")}
         k = np.arange(len(AGES))
         a = np.exp(-((k[None] - k[:, None]) ** 2) / (2 * cfg.data.age_sigma**2))
         self.age_dist = torch.from_numpy(a / a.sum(1, keepdims=True)).float().to(dev)
 
         # --- Wikidata: same labels / geocells / splits as probe_geo.py
-        self.geo = geo_setup(cfg.data.min_country, cfg.data.cells, fit_cells=False)
+        self.geo = geo_setup(cfg.data.min_country, cfg.data.cells, fit_cells=False, max_nonphoto=max_nonphoto(cfg))
         meta = self.geo.meta
         info = json.loads((WIKI_DIR / "images.json").read_text())
         self.wiki = np.memmap(WIKI_DIR / "images.u8", dtype=np.uint8, mode="r", shape=tuple(info["shape"]))
@@ -234,7 +247,8 @@ def main():
     ffit, wkit = data.loaders(cfg, cfg.seed + epoch0)
     meta_ck = {"cfg": OmegaConf.to_container(cfg), "sizes": data.sizes,
                "classes": {k: v[0] for k, v in data.geo.lab.items()},
-               "cells": str(WIKI_DIR / f"geocells_k{cfg.data.cells}.json")}  # fmt: skip
+               "cells": str(WIKI_DIR / cells_name(cfg.data.cells, max_nonphoto(cfg))),
+               "wiki_dataset": WIKI_DATASET}  # fmt: skip
 
     for epoch in range(epoch0, cfg.epochs):
         model.train()

@@ -27,13 +27,13 @@ import pandas as pd
 import torch
 
 from apollon import paths
-from apollon.data.wikidata import OUT_DIR
+from apollon.data.wikidata import DATASET, OUT_DIR
 from apollon.faces.mask import GRAY, face_ellipse
 from apollon.tracking import init_run
 
 sys.path.insert(0, str(paths.REPO_ROOT / "scripts"))
 from embed import embed_split  # noqa: E402
-from probe_geo import GeoTask, evaluate, select_and_predict, setup  # noqa: E402
+from probe_geo import GeoTask, evaluate, probe_dir, select_and_predict, setup  # noqa: E402
 
 DECADES = [(1900, 1940), (1940, 1960), (1960, 1980), (1980, 2030)]
 
@@ -132,12 +132,13 @@ def main():
     ap.add_argument("--wds", nargs="+", type=float, default=[1e-2, 1e-1, 1.0, 10.0])
     ap.add_argument("--skip-ablations", action="store_true")
     ap.add_argument("--bs", type=int, default=256)
+    ap.add_argument("--max-nonphoto", type=float, default=None, help="must match the probe_geo run")
     args = ap.parse_args()
 
-    task = setup(fit_cells=False)  # same cells/labels as the probe_geo run
+    task = setup(fit_cells=False, max_nonphoto=args.max_nonphoto)  # same cells/labels as the probe_geo run
     te = task.te.to_numpy()
     y_te = {k: v[te] for k, v in task.y.items()}
-    pdir = paths.RUNS / "probes_geo"
+    pdir = probe_dir(args.max_nonphoto)
     results: dict[str, dict] = {}
     test_probs: dict[str, dict] = {}
 
@@ -178,7 +179,7 @@ def main():
         face = face_ellipse(info["preset"])
         model = None
         for variant, gray_where in (("faceonly", ~face), ("context", face)):
-            f = paths.EMBEDDINGS / f"wikidata_{variant}" / args.backbone / "all.npy"
+            f = paths.EMBEDDINGS / f"{DATASET}_{variant}" / args.backbone / "all.npy"
             if not (f.exists() and len(np.load(f, mmap_mode="r")) == len(imgs)):
                 if model is None:
                     model = load_backbone(args.backbone).cuda()

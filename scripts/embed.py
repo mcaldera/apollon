@@ -1,7 +1,8 @@
 """Precompute frozen embeddings of aligned face crops for one or more backbones.
 
 uv run python scripts/embed.py --dataset fairface --backbones clip_b16 siglip2_b16 ...
-Writes EMBEDDINGS/<dataset>/<backbone>/<split>.npy (float16, N x D).
+Writes EMBEDDINGS/<dataset>/<backbone>/<split>.npy (float16, N x D). For --dataset wikidata the output name is
+$APOLLON_WIKIDATA (default "wikidata"), so each processed version gets its own embeddings.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ def main():
     ap.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()
 
+    out_name = args.dataset
     if args.dataset.startswith("fairface"):  # fairface (loose crops) | fairface_tight
         from apollon.data.fairface import SPLITS, load_split
 
@@ -50,15 +52,16 @@ def main():
     elif args.dataset == "wikidata":
         import json
 
-        from apollon.data.wikidata import OUT_DIR
+        from apollon.data.wikidata import DATASET, OUT_DIR
 
+        out_name = DATASET  # APOLLON_WIKIDATA picks the version
         info = json.loads((OUT_DIR / "images.json").read_text())
         splits = {"all": np.memmap(OUT_DIR / "images.u8", dtype=np.uint8, mode="r", shape=tuple(info["shape"]))}
     else:
         raise ValueError(args.dataset)
 
     for name in args.backbones:
-        od = paths.EMBEDDINGS / args.dataset / name
+        od = paths.EMBEDDINGS / out_name / name
         if not args.overwrite and all(
             (od / f"{s}.npy").exists() and len(np.load(od / f"{s}.npy", mmap_mode="r")) == len(v)
             for s, v in splits.items()

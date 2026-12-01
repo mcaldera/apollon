@@ -8,7 +8,8 @@ Baselines:
   race7->geo   : same heads, but the input is only FairFace 7-class race probabilities from the best
                  FairFace probe -> how much do we learn beyond coarse perceived ethnicity?
 
-uv run python scripts/probe_geo.py --backbones clip_l14 siglip2_so400m ... [--min-country 30]
+uv run python scripts/probe_geo.py --backbones clip_l14 siglip2_so400m ... [--min-country 30] [--max-nonphoto 0.9]
+Dataset version: $APOLLON_WIKIDATA (default "wikidata"); outputs go to runs/probes_geo[_<version>][_photo<t>].
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from apollon import paths
-from apollon.data.wikidata import OUT_DIR
+from apollon.data import photo_filter
+from apollon.data.wikidata import DATASET, OUT_DIR, PROBE_DIR
 from apollon.eval.geo_metrics import geo_report, topk_acc
 from apollon.eval.metrics import ece
 from apollon.geo.geocells import GeoCells
@@ -96,6 +98,14 @@ def evaluate(p: dict, y: dict, cells: GeoCells, meta_ev: pd.DataFrame) -> dict:
     return r
 
 
+def cells_name(n_cells: int, max_nonphoto: float | None = None) -> str:
+    return f"geocells_k{n_cells}" + ("" if max_nonphoto is None else f"_photo{max_nonphoto:g}") + ".json"
+
+
+def probe_dir(max_nonphoto: float | None = None):
+    return PROBE_DIR if max_nonphoto is None else PROBE_DIR.with_name(f"{PROBE_DIR.name}_photo{max_nonphoto:g}")
+
+
 @dataclass
 class GeoTask:
     meta: pd.DataFrame
@@ -115,12 +125,18 @@ class GeoTask:
         return {k: len(v[0]) for k, v in self.lab.items()} | {"geocell": len(self.cells)}
 
 
-def setup(min_country: int = 30, n_cells: int = 1000, fit_cells: bool = True) -> GeoTask:
-    """Labels, geocells (fit on train and saved, or loaded from the last fit) and soft cell targets."""
-    meta = pd.read_parquet(OUT_DIR / "meta.parquet")
+def setup(
+    min_country: int = 30, n_cells: int = 1000, fit_cells: bool = True, max_nonphoto: float | None = None
+) -> GeoTask:
+    """Labels, geocells (fit on train and saved, or loaded from the last fit) and soft cell targets.
+
+    max_nonphoto: drop artworks (paintings, sculptures, ...) via the photo filter; they get split 'excluded'.
+    Cells fit with a filter are saved under a separate name, so filtered and unfiltered runs never mix.
+    """
+    meta = photo_filter.apply(pd.read_parquet(OUT_DIR / "meta.parquet"), max_nonphoto)
     lab = labels(meta, min_country)
     tr, va, te = (meta.split == s for s in ("train", "val", "test"))
-    path = OUT_DIR / f"geocells_k{n_cells}.json"
+    path = OUT_DIR / cells_name(n_cells, max_nonphoto)
     if fit_cells:
         cells = GeoCells.fit(meta.lat[tr], meta.lon[tr], k=n_cells)
         cells.save(path)
@@ -160,16 +176,17 @@ def main():
     ap.add_argument("--min-country", type=int, default=30)
     ap.add_argument("--cells", type=int, default=1000)
     ap.add_argument("--race-from", default="clip_l14", help="FairFace probe used for the race7->geo baseline")
+    ap.add_argument("--max-nonphoto", type=float, default=None, help="photo filter threshold (None = off)")
     args = ap.parse_args()
 
-    task = setup(args.min_country, args.cells)
+    task = setup(args.min_country, args.cells, max_nonphoto=args.max_nonphoto)
     meta, lab, cells, cell_t, tr, va, te = task.meta, task.lab, task.cells, task.cell_t, task.tr, task.va, task.te
     sizes = task.sizes
     print(
         f"n={len(meta):,} train={tr.sum():,} val={va.sum():,} test={te.sum():,} | cells={len(cells)} "
         f"countries={sizes['country']} subregions={sizes['subregion']}"
     )
-    outdir = paths.RUNS / "probes_geo"
+    outdir = probe_dir(args.max_nonphoto)
     outdir.mkdir(parents=True, exist_ok=True)
     yt = task.y
 
@@ -229,14 +246,14 @@ def main():
     rp = Probe(len(ck["mu"]), "mlp")
     rp.load_state_dict(ck["state_dict"])
     rp = rp.cuda().eval()
-    E = np.load(paths.EMBEDDINGS / "wikidata" / args.race_from / "all.npy").astype(np.float32)
+    E = np.load(paths.EMBEDDINGS / DATASET / args.race_from / "all.npy").astype(np.float32)
     with torch.no_grad():
         race = torch.softmax(rp(torch.from_numpy((E - ck["mu"]) / ck["sd"]).cuda())["race"], 1).cpu().numpy()
     np.save(outdir / "wikidata_race7.npy", race)
     run_inputs("race7", np.log(race + 1e-4))
 
     for bb in args.backbones:
-        run_inputs(bb, np.load(paths.EMBEDDINGS / "wikidata" / bb / "all.npy").astype(np.float32))
+        run_inputs(bb, np.load(paths.EMBEDDINGS / DATASET / bb / "all.npy").astype(np.float32))
 
 
 if __name__ == "__main__":

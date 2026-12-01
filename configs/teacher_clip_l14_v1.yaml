@@ -1,0 +1,46 @@
+# Stage B teacher v1: v0 recipe unchanged, on the full Wikidata download (APOLLON_WIKIDATA=wikidata_full) with the
+# photo filter (paintings / drawings / sculptures removed). One change vs v0 = the data, so the comparison is clean.
+# Override any key on the command line:  uv run python scripts/train_teacher.py configs/teacher_clip_l14.yaml epochs=2
+name: teacher_clip_l14_v1
+backbone: clip_l14
+seed: 0
+epochs: 10
+max_steps: null # smoke tests: stop after this many steps
+batch: {fairface: 64, wikidata: 64}
+workers: 6
+grad_checkpointing: true
+dropout: 0.1
+
+optim:
+  lr: 5.0e-5 # top transformer block; lower blocks get lr * layer_decay^depth
+  head_lr: 1.0e-3
+  layer_decay: 0.8
+  wd: 0.05
+  warmup_steps: 500
+  grad_clip: 1.0
+ema: 0.9995
+label_smoothing: 0.1
+
+loss_weights: {race: 1.0, gender: 0.5, age: 1.0, continent: 0.5, subregion: 0.5, country: 1.0, geocell: 1.0}
+
+data:
+  min_country: 30 # rarer birth countries -> OTHER
+  cells: 1000 # geocells fit by probe_geo.py (same file, same labels)
+  wiki_balance: sqrt # sqrt | none : sample Wikidata people with weight 1/sqrt(n_country)
+  ancestry_mixture: true # geocell target = 0.5 self + 0.25 father + 0.25 mother (when known)
+  fairface_val_frac: 0.1 # held out from FairFace-train for selection; FairFace-validation is the test set
+  age_sigma: 1.0 # DLDL-style Gaussian label distribution over age bins
+  max_nonphoto: 0.9 # photo filter (scripts/filter_portraits.py). v0 data: >0.9 ~94% real artworks (0.9% of rows);
+                    # 0.5-0.9 is mostly real studio photos, so lower thresholds throw away good data
+
+aug:
+  p_faceonly: 0.5 # context masking: gray out everything outside the inner-face ellipse
+  scale: [0.9, 1.1]
+  shift: 0.04
+  rot_deg: 10.0
+  p_flip: 0.5
+  jitter: 0.2
+  p_gray: 0.15
+
+eval_limit: null # smoke tests: cap the number of eval images per set
+select_on: faceonly # model selection on Wikidata val: faceonly | full
