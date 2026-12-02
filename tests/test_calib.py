@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from apollon.calib.conformal import calibrate, class_scores, conformal_quantile, evaluate_sets, true_scores
-from apollon.calib.temperature import apply_temperature, fit_temperature, nll
+from apollon.calib.temperature import apply_temperature, fit_temperature, nll, p_ece_improves
 
 
 def _softmax(z):
@@ -26,6 +26,13 @@ def test_temperature_recovers_known_overconfidence():
     t = fit_temperature(p, y)
     assert 1.8 < t < 2.2
     assert nll(apply_temperature(p, t), y) < nll(p, y)
+
+
+def test_ece_gate_keeps_real_gain_and_rejects_noop():
+    p, y = _sample(5_000, t_true=2.0)
+    assert p_ece_improves(p, y, fit_temperature(p, y), n_boot=100) > 0.95  # clearly overconfident -> keep T
+    p, y = _sample(5_000, t_true=1.0)
+    assert p_ece_improves(p, y, 1.0, n_boot=100) == 0.0  # T=1 never strictly improves
 
 
 def test_temperature_one_is_identity():

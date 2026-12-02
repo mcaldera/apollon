@@ -1,0 +1,13 @@
+# The released teacher: the one model every downstream step uses (dev demo, Phase-5 distillation, export,
+# model card). Override for one command with APOLLON_TEACHER=<name>.
+#
+# Swapping in a new model (any backbone / data version), see docs/model_lifecycle.md:
+#   train_teacher.py -> calibrate.py predict + fit -> phase3_exit.py -> model_card.py -> change `teacher` below.
+teacher: teacher_clip_l14_v1
+default_geo_mode: faceonly # faceonly | full  (the app's default view; both are always computed)
+decision: >-
+  Accepted 2026-12-02 as the teacher for Phase 5 (reports/phase3_exit_teacher_clip_l14_v1.md). It beats the frozen
+  clip_l14 probe on every geo metric in face-only mode (the selection metric and the app default) and on FairFace
+  race, and matches it on gender and age. Accepted shortfalls: about 1 point behind the probe on country top-1/top-5
+  with face + context, and 0.5-0.6 points below teacher v0 on FairFace race and age. Not retrained for now; a
+  better teacher can replace it later through this file.

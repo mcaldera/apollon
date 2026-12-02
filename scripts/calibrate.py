@@ -7,7 +7,8 @@ Two steps, so only the first one needs the GPU:
                     Wikidata `calib` split (5% of people, never used for training or selection), full + face-only
                     FairFace-train holdout (never used for selection: the teacher's score() is Wikidata-only)
                   Test outputs come from training (test_probs.npz); --test re-predicts them.
-  fit (CPU)     : per head, fit a temperature on calib, then calibrate conformal sets (LAC + APS, marginal and
+  fit (CPU)     : per head, fit a temperature on calib (kept only if it lowers calib ECE in >= --min-p of
+                  bootstrap resamples, else T=1), then calibrate conformal sets (LAC + APS, marginal and
                   class-conditional by continent / race) and evaluate everything on test. Writes
                   checkpoints/teacher/<name>/calibration.json (what inference/the browser needs) and
                   reports/phase4_<name>.md, and logs to W&B.
@@ -29,7 +30,7 @@ import pandas as pd
 
 from apollon import paths
 from apollon.calib.conformal import METHODS, calibrate, evaluate_sets
-from apollon.calib.temperature import apply_temperature, fit_temperature, nll
+from apollon.calib.temperature import apply_temperature, fit_temperature, nll, p_ece_improves
 from apollon.data.fairface import OUT_DIR as FF_DIR
 from apollon.data.wikidata import DATASET
 from apollon.eval.metrics import ece
@@ -148,13 +149,19 @@ def ff_labels(cfg: dict):
     }
 
 
-def fit_head(pc, yc, pt, yt, gt, group_of_class, alpha) -> tuple[dict, dict]:
-    """Temperature + conformal for one head. Returns (results on test, what inference needs)."""
+def fit_head(pc, yc, pt, yt, gt, group_of_class, alpha, min_p: float) -> tuple[dict, dict]:
+    """Temperature + conformal for one head. Returns (results on test, what inference needs).
+
+    T is fit on calib by NLL, then kept only if it lowers calib ECE in >= min_p of bootstrap resamples;
+    otherwise T=1 (a no-op). The decision uses calib only, never test.
+    """
     mc, mt = yc >= 0, yt >= 0  # subregion etc. can be unlabeled
     pc, yc, pt, yt, gt = pc[mc], yc[mc], pt[mt], yt[mt], gt[mt]
-    t = fit_temperature(pc, yc)
+    t_fit = fit_temperature(pc, yc)
+    p_better = p_ece_improves(pc, yc, t_fit)
+    t = t_fit if p_better >= min_p else 1.0
     pc_t, pt_t = apply_temperature(pc, t), apply_temperature(pt, t)
-    r = {"T": t, "n_calib": int(len(yc)), "n_test": int(len(yt)),
+    r = {"T": t, "T_fit": t_fit, "p_ece_better": p_better, "n_calib": int(len(yc)), "n_test": int(len(yt)),
          "ece_before": ece(pt, yt), "ece_after": ece(pt_t, yt), "nll_before": nll(pt, yt), "nll_after": nll(pt_t, yt),
          "acc": float((pt.argmax(1) == yt).mean())}  # fmt: skip
     keep = {"temperature": t, "conformal": {}}
@@ -169,21 +176,24 @@ def fit_head(pc, yc, pt, yt, gt, group_of_class, alpha) -> tuple[dict, dict]:
 
 def fmt_table(rows: list[dict], alpha: float) -> str:
     lines = [
-        "| head | n test | acc | T | ECE before → after | NLL before → after "
+        "| head | n test | acc | T (fit, P) | ECE before → after | NLL before → after "
         "| LAC cov / size | APS cov / size | worst-group cov (APS marginal → classwise) |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         a, b = r["aps_marginal"], r["aps_classwise"]
         lines.append(
-            f"| {r['head']} | {r['n_test']:,} | {r['acc']:.3f} | {r['T']:.2f} "
+            f"| {r['head']} | {r['n_test']:,} | {r['acc']:.3f} "
+            f"| {r['T']:.2f} ({r['T_fit']:.2f}, {r['p_ece_better']:.2f}) "
             f"| {r['ece_before']:.3f} → {r['ece_after']:.3f} | {r['nll_before']:.3f} → {r['nll_after']:.3f} "
             f"| {r['lac_marginal']['coverage']:.3f} / {r['lac_marginal']['size_mean']:.1f} "
             f"| {a['coverage']:.3f} / {a['size_mean']:.1f} "
             f"| {a['worst_group_coverage']:.3f} ({a['worst_group']}) → {b['worst_group_coverage']:.3f} "
             f"({b['worst_group']}) |"
         )
-    lines.append(f"\nTarget coverage {1 - alpha:.2f}. Worst group: true continent (Wikidata) / race (FairFace).")
+    lines.append(f"\nTarget coverage {1 - alpha:.2f}. Worst group: true continent (Wikidata) / race (FairFace). "
+                 "T = applied temperature; fit = NLL-optimal T on calib; P = share of calib bootstrap resamples in "
+                 "which the fitted T lowers ECE. The fitted T is applied only if P >= min_p, else T = 1.")
     return "\n".join(lines)
 
 
@@ -201,14 +211,14 @@ def cmd_fit(args) -> None:
             k = f"wiki_{mode}/{h}"
             yc, (yt, gt) = wl["calib"][0][h], (wl["test"][0][h], wl["test"][1])
             assert len(cal[k]) == len(yc) and len(te[k]) == len(yt), f"{k}: probs/labels length mismatch"
-            r, kp = fit_head(cal[k], yc, te[k], yt, gt, gmap[h], args.alpha)
+            r, kp = fit_head(cal[k], yc, te[k], yt, gt, gmap[h], args.alpha, args.min_p)
             rows.append({"head": k} | r)
             keep[k] = kp
     for h in FF_HEADS:
         k = f"fairface/{h}"
         yc, (yt, gt) = fl["calib"][0][h], (fl["test"][0][h], fl["test"][1])
         assert len(cal[k]) == len(yc) and len(te[k]) == len(yt), f"{k}: probs/labels length mismatch"
-        r, kp = fit_head(cal[k], yc, te[k], yt, gt, np.arange(cal[k].shape[1]), args.alpha)
+        r, kp = fit_head(cal[k], yc, te[k], yt, gt, np.arange(cal[k].shape[1]), args.alpha, args.min_p)
         rows.append({"head": k} | r)
         keep[k] = kp
 
@@ -260,6 +270,7 @@ def main():
     f = sub.add_parser("fit", help="CPU: temperatures + conformal sets, evaluated on test")
     f.add_argument("name")
     f.add_argument("--alpha", type=float, default=0.1)
+    f.add_argument("--min-p", type=float, default=0.9, help="bootstrap share needed to keep the fitted T")
     f.add_argument("--no-wandb", action="store_true")
     args = ap.parse_args()
     cmd_predict(args) if args.cmd == "predict" else cmd_fit(args)

@@ -11,15 +11,14 @@ def accuracy(probs: np.ndarray, y: np.ndarray) -> float:
 
 def ece(probs: np.ndarray, y: np.ndarray, n_bins: int = 15) -> float:
     """Expected calibration error of the top-1 prediction."""
-    conf = probs.max(1)
-    correct = probs.argmax(1) == y
-    edges = np.linspace(0, 1, n_bins + 1)
-    e = 0.0
-    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
-        m = (conf > lo) & (conf <= hi)
-        if m.any():
-            e += m.mean() * abs(correct[m].mean() - conf[m].mean())
-    return float(e)
+    return ece_from(probs.max(1), probs.argmax(1) == y, n_bins)
+
+
+def ece_from(conf: np.ndarray, correct: np.ndarray, n_bins: int = 15) -> float:
+    """ECE from top-1 confidences and correctness (equal-width bins, right-closed like the original loop)."""
+    b = np.clip(np.ceil(conf * n_bins).astype(int) - 1, 0, n_bins - 1)
+    gap = np.bincount(b, correct.astype(float), n_bins) - np.bincount(b, conf, n_bins)
+    return float(np.abs(gap).sum() / len(conf))
 
 
 def macro_f1(probs: np.ndarray, y: np.ndarray) -> float:
