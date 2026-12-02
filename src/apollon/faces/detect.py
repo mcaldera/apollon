@@ -49,11 +49,11 @@ class FaceDetector:
     """Thin wrapper around cv2.FaceDetectorYN that handles resizing and returns Face objects."""
 
     def __init__(self, score_threshold: float = 0.6, nms_threshold: float = 0.3, max_side: int = 1024,
-                 min_side: int = 320):
+                 min_side: int = 320, model_path: Path | None = None):
         self.max_side = max_side
         self.min_side = min_side
         self._det = cv2.FaceDetectorYN.create(
-            str(ensure_yunet()), "", (320, 320), score_threshold, nms_threshold, 5000
+            str(model_path or ensure_yunet()), "", (320, 320), score_threshold, nms_threshold, 5000
         )
 
     def detect(self, img_bgr: np.ndarray) -> list[Face]:

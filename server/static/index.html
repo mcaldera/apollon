@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apollon · See where people who look like you were born</title>
+<meta name="description" content="Upload a photo and see where people with a similar-looking face were born. Photos are processed in memory and never stored.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%235b3fd6' stroke-width='3'/%3E%3Cellipse cx='16' cy='16' rx='5.5' ry='13' fill='none' stroke='%235b3fd6' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/vendor/d3.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" aria-label="Apollon home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/><ellipse cx="16" cy="16" rx="5.5" ry="13"/><path d="M3.5 12h25M3.5 20h25"/></svg>
+    <span>Apollon</span>
+  </a>
+  <nav><a href="#about">How it works</a></nav>
+</header>
+
+<main>
+  <!-- 1. landing -->
+  <section id="landing" class="view">
+    <p class="eyebrow">Face &times; geography</p>
+    <h1>See where people<br>who look like you were born.</h1>
+    <p class="lead">Apollon compares a face with more than 250,000 people from around the world and maps where
+      the most similar-looking ones come from.</p>
+
+    <label class="drop" id="drop" tabindex="0">
+      <input id="file" type="file" accept="image/*" hidden>
+      <span class="drop-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><circle cx="24" cy="18" r="8"/><path d="M8 42c2-9 8.5-13 16-13s14 4 16 13"/></svg>
+      </span>
+      <span class="drop-title">Upload a photo</span>
+      <span class="drop-sub">Drop it here or <u>choose a file</u>. A clear, front-facing photo works best.</span>
+      <span class="btn">Choose photo</span>
+    </label>
+    <p class="privacy"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 2.5 3.5v4c0 3.4 2.3 6 5.5 7 3.2-1 5.5-3.6 5.5-7v-4z"/></svg>
+      Your photo is analysed in memory and never stored.</p>
+
+    <ol class="steps">
+      <li><b>1</b><span><strong>Upload</strong> a photo with one or more faces.</span></li>
+      <li><b>2</b><span><strong>Compare</strong> the face with people of known birthplace.</span></li>
+      <li><b>3</b><span><strong>Explore</strong> your similarity map and breakdown.</span></li>
+    </ol>
+  </section>
+
+  <!-- 2. analysing -->
+  <section id="loading" class="view" hidden>
+    <div class="scan"><img id="scan-img" alt=""><span class="scan-ring"></span></div>
+    <ul class="progress" id="progress">
+      <li>Finding faces</li>
+      <li>Reading facial features</li>
+      <li>Comparing with 250,000+ people</li>
+      <li>Drawing your map</li>
+    </ul>
+  </section>
+
+  <!-- 3. result -->
+  <section id="result" class="view" hidden>
+    <div class="faces" id="faces" hidden></div>
+
+    <article class="card hero">
+      <div class="ring-wrap">
+        <svg id="ring" viewBox="0 0 240 240" role="img" aria-label="Continent composition"></svg>
+      </div>
+      <div class="hero-text">
+        <p class="eyebrow">Your face most resembles people born in</p>
+        <h2 id="headline"></h2>
+        <p class="matches" id="strong"></p>
+        <p class="matches" id="matches"></p>
+        <ul class="legend" id="legend"></ul>
+        <div class="mode">
+          <span class="mode-label">Based on</span>
+          <div class="seg" id="mode" role="tablist">
+            <button data-m="faceonly" role="tab">Face only</button>
+            <button data-m="full" role="tab">Face + surroundings</button>
+          </div>
+          <span class="hint" id="mode-hint"></span>
+        </div>
+      </div>
+    </article>
+
+    <article class="card map-card">
+      <div class="card-head">
+        <div>
+          <h3>Similarity map</h3>
+          <p class="muted" id="conf"></p>
+        </div>
+        <button class="ghost" id="zoom">Show whole world</button>
+      </div>
+      <div class="map" id="map"><div class="tip" id="tip" hidden></div></div>
+      <div class="map-legend"><span>Less similar</span><i id="ramp"></i><span>More similar</span></div>
+    </article>
+
+    <div class="grid">
+      <article class="card">
+        <h3>Regional breakdown</h3>
+        <p class="muted">Share of similar-looking people by birthplace. Click a region to expand.</p>
+        <div class="tree" id="tree"></div>
+      </article>
+      <article class="card">
+        <h3>Perceived appearance</h3>
+        <p class="muted">How people typically label a face like this, not who someone is.</p>
+        <div id="traits"></div>
+      </article>
+    </div>
+
+    <div class="again"><button class="btn" id="again">Try another photo</button></div>
+  </section>
+
+  <section id="about" class="about">
+    <h3>How it works</h3>
+    <div class="about-grid">
+      <div><h4>The comparison</h4><p>A face model trained on photos of public figures from Wikidata learned which
+        birthplaces go with which facial appearance. It shows how a face resembles those people, measured as a
+        probability across countries.</p></div>
+      <div><h4>How accurate is it?</h4><p id="acc">On people it never saw during training, it names the right
+        continent for most faces. The exact country is much harder.</p></div>
+      <div><h4>What it is not</h4><p>Not a DNA test, and not a statement about anyone's identity, nationality or
+        ancestry. Faces don't follow borders, and the training data over-represents famous people from some regions.</p></div>
+      <div><h4>Your privacy</h4><p>Your photo is sent to the server, analysed in memory and discarded right away.
+        Nothing is stored or logged, and no third-party services are loaded.</p></div>
+    </div>
+    <p class="fine" id="model-line"></p>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+</body>
+</html>

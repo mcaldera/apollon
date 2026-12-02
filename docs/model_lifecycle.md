@@ -27,7 +27,28 @@ uv run python scripts/model_card.py <name>
 
 # 5. release: set `teacher: <name>` and update `decision:` in configs/release.yaml, regenerate step 3 + 4 for the
 #    new release, commit the reports. Downstream (student, export, app) is then rebuilt from the new teacher.
+
+# 6. serve: export to an ONNX bundle (checks parity with PyTorch), assemble the Space, test it locally
+APOLLON_WIKIDATA=<ver> uv run python scripts/export_model.py <name>   # -> exports/teacher/<name>/
+uv run python scripts/build_space.py                                   # -> exports/space/<name>/
+docker build -t apollon <exports>/space/<name> && docker run --rm --cpus 2 -p 127.0.0.1:7860:7860 apollon
 ```
+
+## Serving
+
+The web app is `server/app.py`: FastAPI with a JSON API (`/api/meta`, `/api/predict`) and the static page in
+`server/static/`. It runs `apollon.runtime.RuntimePredictor`, which needs only numpy, OpenCV and onnxruntime, no
+torch. That keeps the container small (1.7 GB, mostly the fp32 model). The ONNX thread count follows the
+container's CPU quota. On 2 CPUs (a free Hugging Face Space) one photo takes about 3.5 s and the process uses
+about 2 GB of RAM.
+
+The page uses no third-party services. d3, the Inter font and a simplified Natural Earth world map
+(`server/static/{vendor,data}/`) are built by `scripts/build_web_assets.py`. The map's country codes match the
+model's labels because both come from the same Natural Earth file.
+
+The teacher ships in **fp32**. Dynamic int8 quantization breaks CLIP ViT-L/14: FairFace race accuracy drops from 77%
+to 49% and country from 27% to 12%, and it is not faster on CPU. `export_model.py --int8` repeats that check for a
+new model.
 
 ## What makes a checkpoint swappable
 

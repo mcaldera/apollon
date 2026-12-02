@@ -76,6 +76,11 @@ app = [
     { name = "gradio" },
     { name = "plotly" },
 ]
+serve = [
+    { name = "fastapi" },
+    { name = "python-multipart" },
+    { name = "uvicorn" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -86,6 +91,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115" },
     { name = "geopandas", specifier = ">=1.2.0" },
     { name = "gradio", marker = "extra == 'app'", specifier = ">=5.0" },
     { name = "matplotlib", specifier = ">=3.9" },
@@ -102,6 +108,7 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=17" },
     { name = "pyogrio", specifier = ">=0.13.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "python-multipart", marker = "extra == 'serve'", specifier = ">=0.0.12" },
     { name = "scikit-learn", specifier = ">=1.5" },
     { name = "shapely", specifier = ">=2.2.0" },
     { name = "timm", specifier = ">=1.0.15" },
@@ -109,9 +116,10 @@ requires-dist = [
     { name = "torchvision", specifier = ">=0.22", index = "https://download.pytorch.org/whl/cu128" },
     { name = "tqdm", specifier = ">=4.66" },
     { name = "transformers", specifier = ">=4.50" },
+    { name = "uvicorn", marker = "extra == 'serve'", specifier = ">=0.32" },
     { name = "wandb", specifier = ">=0.19" },
 ]
-provides-extras = ["app"]
+provides-extras = ["app", "serve"]
 
 [package.metadata.requires-dev]
 dev = [
