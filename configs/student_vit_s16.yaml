@@ -1,0 +1,40 @@
+# Phase 5 student: ViT-S/16 (timm augreg in21k, Apache-2.0, 22M params) distilled from the released teacher.
+# Data, labels and splits come from the teacher checkpoint. Override on the command line, e.g. epochs=4.
+name: student_vit_s16
+backbone: vit_s16
+teacher: null # null = configs/release.yaml
+targets: null # folder under <DATA_DIR>/distill (default: teacher name)
+teacher_mode: offline # offline: precomputed targets (mirror + view aug) | online: teacher runs on every batch
+seed: 0
+epochs: 10
+max_steps: null
+batch: {fairface: 128, wikidata: 128}
+workers: 8
+dropout: 0.1
+ema: 0.9995
+label_smoothing: 0.1
+
+optim:
+  lr: 3.0e-4 # top block; lower blocks get lr * layer_decay^depth
+  head_lr: 1.0e-3
+  layer_decay: 0.8
+  wd: 0.05
+  warmup_steps: 500
+  grad_clip: 1.0
+
+kd: {tau: 2.0, weight: 1.0, all_heads: true}
+gt_weight: 0.5
+feat_weight: 1.0
+loss_weights: {race: 1.0, gender: 0.5, age: 1.0, continent: 0.5, subregion: 0.5, country: 1.0, geocell: 1.0}
+
+aug: # offline mode uses only p_faceonly and p_flip; online mode uses all of it
+  p_faceonly: 0.5
+  scale: [0.9, 1.1]
+  shift: 0.04
+  rot_deg: 10.0
+  p_flip: 0.5
+  jitter: 0.2
+  p_gray: 0.15
+
+eval_limit: null
+select_on: faceonly

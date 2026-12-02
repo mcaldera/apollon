@@ -40,6 +40,11 @@ BACKBONES: dict[str, BackboneSpec] = {
         BackboneSpec("farl_b16", "farl", "ViT-B-16",
                      "FaRL-Base-Patch16-LAIONFace20M-ep64.pth", "MIT code; LAION-Face weights (check)",
                      "CLIP ViT-B/16 further pretrained on 20M face image-text pairs"),
+        # Phase-5 student candidates (small, browser/phone-friendly, permissive licenses)
+        BackboneSpec("vit_s16", "timm", "vit_small_patch16_224.augreg_in21k", None, "Apache-2.0",
+                     "student: plain ViT-S/16, 22M params"),
+        BackboneSpec("mnv4_conv_m", "timm", "mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k", None, "Apache-2.0",
+                     "student: MobileNetV4 conv-medium, ~10M params, phone-NPU friendly"),
     ]
 }
 
@@ -88,6 +93,9 @@ def load_backbone(name: str, img_size: int = 224) -> Backbone:
 
     import timm
 
-    m = timm.create_model(spec.model_id, pretrained=True, num_classes=0, img_size=img_size)
+    kw = {"img_size": img_size} if "vit" in spec.model_id else {}  # CNNs take any input size
+    m = timm.create_model(spec.model_id, pretrained=True, num_classes=0, **kw)
     cfg = m.pretrained_cfg
-    return Backbone(m, m.num_features, cfg["mean"], cfg["std"], lambda mm, x: mm(x)).eval()
+    # pooled output size; not always num_features (MobileNetV4 has a conv head after pooling: 960 -> 1280)
+    dim = getattr(m, "head_hidden_size", None) or m.num_features
+    return Backbone(m, dim, cfg["mean"], cfg["std"], lambda mm, x: mm(x)).eval()

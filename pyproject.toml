@@ -25,6 +25,8 @@ dependencies = [
     "geopandas>=1.2.0",
     "pyogrio>=0.13.0",
     "shapely>=2.2.0",
+    "onnx>=1.17",
+    "onnxconverter-common>=1.14",
 ]
 
 [project.optional-dependencies]

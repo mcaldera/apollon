@@ -188,6 +188,8 @@ def ema_update(ema, model, step: int, decay: float):
     d = min(decay, (1 + step) / (10 + step))
     ep, mp = list(ema.parameters()), list(model.parameters())
     torch._foreach_lerp_(ep, mp, 1 - d)
+    for eb, mb in zip(ema.buffers(), model.buffers(), strict=True):  # BatchNorm running stats (CNN students)
+        eb.copy_(mb)
 
 
 def summary(r: dict) -> str:

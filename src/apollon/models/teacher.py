@@ -16,6 +16,7 @@ from apollon.models.backbone import Backbone
 _EMBED_PREFIXES = (
     "conv1", "class_embedding", "positional_embedding", "ln_pre",
     "patch_embed", "cls_token", "pos_embed", "reg_token", "norm_pre",
+    "conv_stem", "bn1",  # timm CNN stems (MobileNet family)
 )  # fmt: skip
 _NO_DECAY_PREFIXES = ("class_embedding", "positional_embedding", "cls_token", "pos_embed", "reg_token")
 _BLOCK_RE = re.compile(r"(?:resblocks|blocks)\.(\d+)\.")
@@ -63,8 +64,9 @@ class Teacher(nn.Module):
                 layer = top
             no_decay = p.ndim <= 1 or n.startswith(_NO_DECAY_PREFIXES)
             add(p, layer, not no_decay, lr)
-        for p in self.heads.parameters():
-            add(p, top, p.ndim > 1, head_lr)
+        for n, p in self.named_parameters():  # heads (+ any extra modules of subclasses, e.g. a projection)
+            if not n.startswith("backbone.") and p.requires_grad:
+                add(p, top, p.ndim > 1, head_lr)
         for g in groups.values():
             g["initial_lr"] = g["lr"]
         return list(groups.values())
