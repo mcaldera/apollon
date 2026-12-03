@@ -36,6 +36,18 @@ def test_views_match_training_preprocessing():
     np.testing.assert_allclose(v[3:], ref_fo, atol=1e-7)
 
 
+def test_age_point():
+    from apollon.runtime import age_edges, age_point
+
+    e = age_edges(["0-2", "3-9", "10-19", "20-29", "30-39", "40-49", "50-59", "60-69", "70+"])
+    assert e.tolist() == [0, 3, 10, 20, 30, 40, 50, 60, 70, 85]
+    p = np.zeros((3, 9))
+    p[0, 4] = 1  # all mass in 30-39 -> its middle
+    p[1, 3], p[1, 4] = 0.5, 0.5  # split between 20-29 and 30-39 -> the shared edge
+    p[2, 4], p[2, 5] = 0.4, 0.6  # leaning to 40-49 -> inside 40-49, near its lower end
+    np.testing.assert_allclose(age_point(p, e), [35, 30, 40 + 10 / 6], atol=1e-6)
+
+
 def test_softmax_t_matches_temperature_on_probs():
     from apollon.calib.temperature import apply_temperature
 
@@ -78,7 +90,8 @@ def bundle(tmp_path_factory):
                      "min_side": 320},
         "input": {"preset": "loose", "aligned_size": 256, "crop": 224, "gray": 128},
         "heads": heads, "ff_heads": ["race", "gender", "age"],
-        "classes": {h: [f"{h}{i}" for i in range(n)] for h, n in SIZES.items()},
+        "classes": {h: [f"{h}{i}" for i in range(n)] for h, n in SIZES.items()}
+        | {"age": ["0-2", "3-9", "10-19", "20-29", "30-39", "40-49", "50-59", "60-69", "70+"]},
         "class_names": {"country": {f"country{i}": f"Country {i}" for i in range(5)}},
         "geocells": {"lat": np.linspace(-60, 60, 6).tolist(), "lon": np.linspace(-150, 150, 6).tolist()},
         "calibration": {"alpha": 0.1, "method": "lac_classwise",
@@ -140,6 +153,7 @@ def test_server_predict(bundle):
         assert len(f["race"]["p"]) == 7 and f["race"]["set"]
         assert len(f["geo"]["faceonly"]["geocell"]["p"]) == 6
         assert f["avatar"].startswith("data:image/jpeg;base64,")
+        assert 0 <= f["age_years"] <= 85
 
 
 def test_server_applies_exif_orientation():

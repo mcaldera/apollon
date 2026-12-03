@@ -6,9 +6,12 @@ const CONTINENTS = ["Europe", "Asia", "Africa", "North America", "South America"
 const RACE_NAMES = { Latino_Hispanic: "Latino / Hispanic" };
 const MODE_HINT = { faceonly: "Hair, clothing and background are ignored.", full: "Also uses hair, clothing and background." };
 const W = 960, H = 470; // map viewBox
+const MIN_SHADE = 0.005, SOLO_SHADE = 0.01, NEAR_KM = 1500, STRONG = 0.05;
+// shading rule: >= 1% always; 0.5-1% only within NEAR_KM (centre to centre) of a strong match (>= 5% or the top
+// country), so small shares next to a big one stay visible while isolated ones (outliers) are left blank
 
-let META = null, WORLD = null, RES = null, face = 0, mode = "faceonly", zoomed = true;
-const map = {};
+let META = null, WORLD = null, RES = null, face = 0, mode = "faceonly", zoomed = true, sortBy = "region";
+const map = {}, guess = {};
 
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const contColor = (c) => css(`--c${CONTINENTS.indexOf(c) + 1}`);
@@ -25,12 +28,21 @@ async function init() {
   if (t["wiki_faceonly/continent/acc"]) {
     $("#acc").textContent = `On people it never saw during training (face only), it names the right continent for ` +
       `${pct(t["wiki_faceonly/continent/acc"])} of faces. The exact country is hard: it is the top guess for ` +
-      `${pct(t["wiki_faceonly/country/acc"])} and among the top five for ${pct(t["wiki_faceonly/country/top5"])}.`;
+      `${pct(t["wiki_faceonly/country/acc"])} and among the top five for ${pct(t["wiki_faceonly/country/top5"])}.` +
+      (t["wiki_faceonly/best_guess/median_km"] ? ` Half of its best single guesses land within ${Math.round(t["wiki_faceonly/best_guess/median_km"] / 50) * 50} km of the real birthplace.` : "");
   }
   $("#model-line").textContent = `Model ${META.model.name} · trained on FairFace and Wikidata (${META.model.wiki_dataset}) · ` +
     `${META.classes.country.length - 1} countries.`;
   setupMap();
+  setupGuess();
 }
+
+$("#theme").onclick = () => {
+  const t = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("apollon-theme", t);
+  if (RES) render(); else if (map.countries) map.countries.attr("fill", css("--land"));
+};
 
 /* ------------------------------------------------------------------ upload flow */
 function show(id) { for (const v of ["landing", "loading", "result"]) $("#" + v).hidden = v !== id; window.scrollTo({ top: 0 }); }
@@ -114,7 +126,7 @@ function render() {
   renderFaces();
   renderHero(f, geo, h);
   paintMap(geo);
-  renderTree(h);
+  renderBreakdown(h);
   renderTraits(f);
 }
 
@@ -133,7 +145,7 @@ function renderHero(f, geo, h) {
   if (svg.select("g.root").empty()) {
     const g = svg.append("g").attr("class", "root").attr("transform", `translate(${R},${R})`);
     svg.append("defs").append("clipPath").attr("id", "avatar-clip").append("circle").attr("cx", R).attr("cy", R).attr("r", 90);
-    g.append("circle").attr("r", (ro + ri) / 2).attr("fill", "none").attr("stroke", css("--surface-2")).attr("stroke-width", ro - ri);
+    g.append("circle").attr("r", (ro + ri) / 2).attr("fill", "none").style("stroke", "var(--surface-2)").attr("stroke-width", ro - ri);
     g.append("g").attr("class", "arcs");
     svg.append("image").attr("x", R - 90).attr("y", R - 90).attr("width", 180).attr("height", 180)
       .attr("clip-path", "url(#avatar-clip)").attr("preserveAspectRatio", "xMidYMid slice");
@@ -168,8 +180,20 @@ function renderHero(f, geo, h) {
     b.onclick = () => { if (mode !== b.dataset.m) { mode = b.dataset.m; render(); } };
   });
   $("#mode-hint").textContent = MODE_HINT[mode];
-  const n = geo.country.set.length;
-  $("#conf").textContent = `Shaded: the ${n} countries that, together, contain the true birthplace for 90% of faces like this.`;
+  // best single guess (see setupGuess)
+  const bg = bestGuess(geo.geocell.p, geo.country.p), gc = META.geocells;
+  const cname = META.countries[gc.anchor_iso3[bg]]?.name || "";
+  const km = (META.test_metrics || {})[`wiki_${mode}/best_guess/median_km`];
+  $("#guess").innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>` +
+    `<span>Best single guess: <b>near ${esc(gc.anchor_place[bg])}</b>${cname ? ", " + esc(cname) : ""}</span>`;
+  $("#guess").title = "Where the predicted birthplaces concentrate most, within the likely countries." +
+    (km ? ` In tests, half of these guesses were within ${Math.round(km / 50) * 50} km of the true birthplace.` : "");
+  map.guess = { lat: gc.anchor_lat[bg], lon: gc.anchor_lon[bg], name: gc.anchor_place[bg] };
+  const age = f.age_years;
+  $("#agepill").hidden = age == null;
+  if (age != null) $("#agepill").innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>` +
+    `<span>Looks about <b>${Math.round(age)} years</b> old</span>`;
+  $("#conf").textContent = "Brighter means more similar-looking people were born there. Small shares (under 1%) are only shown next to a strong match.";
 }
 
 /* ------------------------------------------------------------------ map */
@@ -180,6 +204,7 @@ function setupMap() {
   map.g = map.svg.append("g");
   map.countries = map.g.selectAll("path").data(WORLD.features).join("path").attr("class", "country").attr("d", map.path).attr("fill", css("--land"));
   map.pins = map.svg.append("g").attr("class", "pins");
+  map.t = { k: 1, x: 0, y: 0 };
   const tip = $("#tip");
   map.countries.on("mousemove", (e, d) => {
     const v = map.p ? map.p.get(d.id) : undefined;
@@ -187,22 +212,88 @@ function setupMap() {
     const r = $("#map").getBoundingClientRect();
     tip.style.left = `${e.clientX - r.left}px`; tip.style.top = `${e.clientY - r.top}px`; tip.hidden = false;
   }).on("mouseleave", () => (tip.hidden = true));
+
+  // pan + zoom: drag to move; pinch, Ctrl/Cmd + scroll or the buttons to zoom (plain scrolling keeps scrolling the
+  // page); one finger on touch screens scrolls the page, two fingers move the map
+  map.zoom = d3.zoom().scaleExtent([1, 16]).translateExtent([[0, 0], [W, H]])
+    .filter((e) => (e.type === "wheel" ? e.ctrlKey || e.metaKey : e.type.startsWith("touch") ? e.touches.length > 1 : !e.button))
+    .on("start", () => { tip.hidden = true; map.svg.classed("dragging", true); })
+    .on("zoom", (e) => { map.t = { k: e.transform.k, x: e.transform.x, y: e.transform.y }; map.g.attr("transform", e.transform); drawPins(); })
+    .on("end", () => map.svg.classed("dragging", false));
+  map.svg.call(map.zoom).on("dblclick.zoom", null);
+  map.svg.on("wheel.hint", (e) => { if (!e.ctrlKey && !e.metaKey) hint(); });
+  map.svg.on("touchstart.hint", (e) => { if (e.touches.length === 1) hint(); }, { passive: true });
+  const zoomBy = (f) => map.svg.transition().duration(300).call(map.zoom.scaleBy, f);
+  $("#zin").onclick = () => zoomBy(1.8);
+  $("#zout").onclick = () => zoomBy(1 / 1.8);
   $("#zoom").onclick = () => { zoomed = !zoomed; applyZoom(true); };
   let t; window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => RES && drawPins(), 150); });
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => RES && render());
+}
+
+function hint() {
+  const h = $("#map-hint"); h.hidden = false;
+  clearTimeout(hint.t); hint.t = setTimeout(() => (h.hidden = true), 1400);
+}
+
+/* ------------------------------------------------------------------ best guess
+   The peak of the predicted birthplace density (geocell probabilities smoothed with an 800 km Gaussian kernel),
+   searched among real places (one training birthplace per geocell, so always on land) in plausible countries only
+   (>= 5% probability; the top country always allowed). Chosen on the test set (scripts/export_model.py:best_guess):
+   median error 995 km face only / 778 km with context, and almost never in a country the model finds unlikely.
+   Minimising the expected distance instead favoured places *between* matches (e.g. Zagreb for Italy + Balkans). */
+function setupGuess() {
+  const g = META.geocells, n = g.lat.length, rad = Math.PI / 180, bg = META.best_guess || {};
+  const bw = bg.bandwidth_km || 800;
+  const K = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) {
+    const la = g.anchor_lat[j] * rad, lo = g.anchor_lon[j] * rad, cla = Math.cos(la);
+    for (let i = 0; i < n; i++) {
+      const lb = g.lat[i] * rad, dla = lb - la, dlo = g.lon[i] * rad - lo;
+      const h = Math.sin(dla / 2) ** 2 + cla * Math.cos(lb) * Math.sin(dlo / 2) ** 2;
+      const d = 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+      K[j * n + i] = Math.exp(-0.5 * (d / bw) ** 2);
+    }
+  }
+  const ci = new Map(META.classes.country.map((c, i) => [c, i])), other = ci.get("OTHER") ?? 0;
+  guess.K = K; guess.n = n; guess.minP = bg.min_country_p ?? 0.05;
+  guess.country = Int32Array.from(g.anchor_iso3, (c) => ci.get(c) ?? other);
+}
+
+function bestGuess(pCell, pCountry) {
+  const n = guess.n, idx = [];
+  for (let i = 0; i < n; i++) if (pCell[i] > 1e-5) idx.push(i);
+  let top = 0;
+  for (let c = 1; c < pCountry.length; c++) if (pCountry[c] > pCountry[top]) top = c;
+  let best = -1, bv = -Infinity;
+  for (let j = 0; j < n; j++) {
+    const c = guess.country[j];
+    if (pCountry[c] < guess.minP && c !== top) continue;
+    let s = 0; const row = j * n;
+    for (const i of idx) s += pCell[i] * guess.K[row + i];
+    if (s > bv) { bv = s; best = j; }
+  }
+  return best;
 }
 
 function paintMap(geo) {
   const cls = META.classes.country, p = geo.country.p;
   map.p = new Map(cls.map((iso, i) => [iso, p[i]]));
-  map.inSet = new Set(geo.country.set.map((i) => cls[i]));
   const pmax = Math.max(...cls.map((iso, i) => (iso === "OTHER" ? 0 : p[i])));
   const ramp = d3.interpolateLab(css("--ramp-lo"), css("--ramp-hi")), land = css("--land");
+  // log scale from MIN_SHADE to the top country: 1% vs 3% vs 10% are all clearly different; below MIN_SHADE
+  // a country is left as plain land (a 0.1% share is noise, not a finding)
+  const span = Math.log(Math.max(pmax, MIN_SHADE * 1.5) / MIN_SHADE);
+  const R = Math.PI / 180, ll = (iso) => META.countries[iso];
+  const km = (a, b) => 12742 * Math.asin(Math.min(1, Math.sqrt(Math.sin((b.lat - a.lat) * R / 2) ** 2 +
+    Math.cos(a.lat * R) * Math.cos(b.lat * R) * Math.sin((b.lon - a.lon) * R / 2) ** 2)));
+  const strong = cls.filter((iso, i) => iso !== "OTHER" && (p[i] >= STRONG || p[i] === pmax)).map(ll).filter(Boolean);
+  const shown = (iso, v) => v >= SOLO_SHADE || (v >= MIN_SHADE && ll(iso) && strong.some((c) => km(c, ll(iso)) <= NEAR_KM));
   map.countries.attr("fill", (d) => {
     const v = map.p.get(d.id);
-    if (v === undefined || !map.inSet.has(d.id) || v < 0.001) return land;
-    return ramp(Math.pow(v / pmax, 0.7)); // < 1: mid-sized matches stay visible, small ones recede
+    if (v === undefined || !shown(d.id, v)) return land;
+    return ramp(Math.min(1, Math.log(v / MIN_SHADE) / span));
   });
+  $("#ramp-max").textContent = pct(pmax);
   map.top = cls.map((iso, i) => ({ iso, p: p[i] })).filter((c) => c.iso !== "OTHER").sort((a, b) => b.p - a.p);
   map.frame = matchesFrame();
   applyZoom(false);
@@ -210,9 +301,9 @@ function paintMap(geo) {
 
 function matchesFrame() {
   // frame the strong matches: countries with at least 30% of the top country's share (at most 8)
-  const pmax = map.top[0].p, pts = [];
+  const pmax = map.top[0].p, pts = [map.proj([map.guess.lon, map.guess.lat])];
   for (const c of map.top.slice(0, 8)) {
-    if (c.p < Math.max(0.3 * pmax, 0.02) && pts.length) break;
+    if (c.p < Math.max(0.3 * pmax, 0.02) && pts.length > 1) break;
     const info = META.countries[c.iso]; if (!info) continue;
     const xy = map.proj([info.lon, info.lat]); if (xy) pts.push(xy);
   }
@@ -229,52 +320,87 @@ function matchesFrame() {
 }
 
 function applyZoom(animate) {
-  map.t = zoomed ? map.frame : { k: 1, x: 0, y: 0 };
-  const tr = `translate(${map.t.x},${map.t.y}) scale(${map.t.k})`;
-  $("#zoom").textContent = zoomed ? "Show whole world" : "Zoom to matches";
-  $("#zoom").hidden = map.frame.k === 1; // matches already span the world
-  if (animate) {
-    map.pins.transition().duration(150).style("opacity", 0);
-    map.g.transition().duration(750).ease(d3.easeCubicInOut).attr("transform", tr).on("end", drawPins);
-  } else { map.g.attr("transform", tr); drawPins(); }
+  const f = zoomed ? map.frame : { k: 1, x: 0, y: 0 };
+  const tr = d3.zoomIdentity.translate(f.x, f.y).scale(f.k);
+  $("#zoom").textContent = zoomed ? "Whole world" : "Zoom to matches";
+  $("#zoom").hidden = map.frame.k === 1 && !zoomed; // matches already span the world
+  if (animate) map.svg.transition().duration(750).ease(d3.easeCubicInOut).call(map.zoom.transform, tr);
+  else map.svg.call(map.zoom.transform, tr);
 }
 
 function drawPins() {
   const { k, x, y } = map.t;
   const scale = W / $("#map").getBoundingClientRect().width; // keep labels ~12.5px on screen
-  const fs = 12.5 * scale;
-  const pins = map.top.filter((c) => c.p >= 0.03).slice(0, 4).map((c) => {
+  const fs = 12.5 * scale, gap = 8 * scale, inView = (c) => c.px > 0 && c.px < W && c.py > 0 && c.py < H;
+  const deeper = k / Math.max(map.frame.k, 1); // extra labels only once the user zooms in past the framed view
+  const nLab = deeper >= 2.5 ? 8 : deeper >= 1.5 ? 6 : 4, minP = deeper >= 1.5 ? 0.01 : 0.03;
+  const pins = map.top.filter((c) => c.p >= minP).slice(0, nLab).map((c) => {
     const info = META.countries[c.iso], xy = map.proj([info.lon, info.lat]);
     return { ...c, name: info.name, px: xy[0] * k + x, py: xy[1] * k + y };
-  }).filter((c) => c.px > 0 && c.px < W && c.py > 0 && c.py < H);
-  const r0 = 7 * scale, placed = pins.map((c) => ({ x: c.px - r0, y: c.py - r0, w: 2 * r0, h: 2 * r0 })); // dots are obstacles too
-  for (const c of pins) {
-    const tw = (c.name.length + pct(c.p).length + 1) * fs * 0.58, th = fs * 1.3, gap = 8 * scale;
-    const cands = [[gap, -th / 2], [-gap - tw, -th / 2], [-tw / 2, -gap - th], [-tw / 2, gap],
-      [gap, -th - gap / 2], [gap, gap / 2], [-gap - tw, -th - gap / 2], [-gap - tw, gap / 2]];
-    let best = cands[0];
-    for (const [dx, dy] of cands) {
-      const b = { x: c.px + dx, y: c.py + dy, w: tw, h: th };
-      const fits = b.x > 0 && b.x + tw < W && b.y > 0 && b.y + th < H;
-      if (fits && !placed.some((o) => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y)) { best = [dx, dy]; break; }
-    }
-    c.lx = c.px + best[0]; c.ly = c.py + best[1] + th * 0.78;
-    placed.push({ x: c.px + best[0], y: c.py + best[1], w: tw, h: th });
+  }).filter(inView);
+  const gxy = map.proj([map.guess.lon, map.guess.lat]);
+  const gp = { px: gxy[0] * k + x, py: gxy[1] * k + y, name: map.guess.name, guess: true };
+
+  // one placer for all labels: every dot is an obstacle; labels in priority order (top country, best guess,
+  // the rest), each at the first free spot around its dot, or dropped (the dot stays) rather than overlapping
+  const box = (c, r) => ({ x: c.px - r, y: c.py - r, w: 2 * r, h: 2 * r });
+  const placed = [...pins.map((c) => box(c, 6 * scale)), ...(inView(gp) ? [box(gp, 11 * scale)] : [])];
+  const hit = (b) => b.x < 0 || b.y < 0 || b.x + b.w > W || b.y + b.h > H ||
+    placed.some((o) => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y);
+  const order = [...pins.slice(0, 1), ...(inView(gp) ? [gp] : []), ...pins.slice(1)];
+  for (const c of order) {
+    const f = c.guess ? 13 * scale : fs, th = f * 1.3, g = c.guess ? 13 * scale : gap;
+    const tw = (c.guess ? c.name.length + 5 : c.name.length + pct(c.p).length + 1) * f * (c.guess ? 0.6 : 0.58);
+    const cands = c.guess
+      ? [[-tw / 2, -g - th], [-tw / 2, g], [g, -th / 2], [-g - tw, -th / 2]]
+      : [[g, -th / 2], [-g - tw, -th / 2], [-tw / 2, -g - th], [-tw / 2, g],
+        [g, -th - g / 2], [g, g / 2], [-g - tw, -th - g / 2], [-g - tw, g / 2]];
+    const spot = cands.map(([dx, dy]) => ({ x: c.px + dx, y: c.py + dy, w: tw, h: th })).find((b) => !hit(b));
+    c.label = spot ? { x: spot.x, y: spot.y + th * 0.78, fs: f } : null;
+    if (spot) placed.push(spot);
   }
+
+  const gg = map.pins.selectAll("g.guess").data(inView(gp) ? [gp] : []).join((e) => {
+    const q = e.append("g").attr("class", "guess");
+    q.append("circle").attr("class", "halo"); q.append("circle").attr("class", "core"); q.append("text");
+    return q;
+  });
+  gg.select(".halo").attr("cx", gp.px).attr("cy", gp.py).attr("r", 9 * scale);
+  gg.select(".core").attr("cx", gp.px).attr("cy", gp.py).attr("r", 6 * scale).style("stroke-width", 2.5 * scale);
+  gg.select("text").attr("x", (d) => d.label?.x ?? 0).attr("y", (d) => d.label?.y ?? 0).style("display", (d) => (d.label ? null : "none"))
+    .style("font-size", `${13 * scale}px`).style("stroke-width", `${4 * scale}px`).text(`near ${gp.name}`);
   const g = map.pins.selectAll("g.pin").data(pins, (d) => d.iso).join((e) => {
     const p = e.append("g").attr("class", "pin");
     p.append("circle"); p.append("text").call((t) => { t.append("tspan").attr("class", "n"); t.append("tspan").attr("class", "v"); });
     return p;
   });
   g.select("circle").attr("cx", (d) => d.px).attr("cy", (d) => d.py).attr("r", 4.5 * scale).style("stroke-width", 2 * scale);
-  g.select("text").attr("x", (d) => d.lx).attr("y", (d) => d.ly).style("font-size", `${fs}px`).style("stroke-width", `${4 * scale}px`);
+  g.select("text").attr("x", (d) => d.label?.x ?? 0).attr("y", (d) => d.label?.y ?? 0).style("display", (d) => (d.label ? null : "none"))
+    .style("font-size", `${fs}px`).style("stroke-width", `${4 * scale}px`);
   g.select("tspan.n").text((d) => d.name + " ");
   g.select("tspan.v").text((d) => pct(d.p));
-  map.pins.interrupt().style("opacity", 0).transition().duration(300).style("opacity", 1);
+  map.pins.raise();
 }
 
 /* ------------------------------------------------------------------ breakdown */
 const CHEV = `<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function renderBreakdown(h) {
+  document.querySelectorAll("#sort button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.s === sortBy); b.setAttribute("aria-selected", b.dataset.s === sortBy);
+    b.onclick = () => { if (sortBy !== b.dataset.s) { sortBy = b.dataset.s; renderBreakdown(h); } };
+  });
+  $("#sort-hint").textContent = sortBy === "region" ? "Share of similar-looking people by birthplace. Click a region to expand."
+    : "The most similar countries, across all regions.";
+  if (sortBy === "region") return renderTree(h);
+  const all = h.fixed.flatMap((c) => c.subs.flatMap((s) => s.countries.map((x) => ({ ...x, cont: c.name, sub: s.name }))))
+    .filter((x) => x.iso !== "OTHER").sort((a, b) => b.p - a.p);
+  const top = all.slice(0, 12), rest = all.slice(12), restP = rest.reduce((a, x) => a + x.p, 0), max = top[0].p;
+  $("#tree").innerHTML = `<div class="clist">` + top.map((x, i) => `<div class="crow"><span class="rank">${i + 1}</span>` +
+    `<span class="name">${esc(x.name)}<small>${esc(x.sub)}</small></span><span class="val">${pct(x.p)}</span>` +
+    `<span class="bar"><span style="width:${(100 * x.p / max).toFixed(1)}%;background:${contColor(x.cont)}"></span></span></div>`).join("") +
+    `</div>` + (restP >= 0.001 ? `<p class="more">${rest.length} more countries · ${pct(restP)}</p>` : "");
+}
 
 function renderTree(h) {
   const max = h.sorted[0].p;
@@ -305,6 +431,14 @@ function renderTree(h) {
 }
 
 /* ------------------------------------------------------------------ traits */
+// marker for the single best-guess age on the 9-column age chart (columns are equal width, bins are not)
+function ageMark(age, labels) {
+  if (age == null) return "";
+  const lo = labels.map((l) => parseFloat(l)), hi = [...lo.slice(1), 85];
+  let b = lo.findLastIndex((v) => age >= v); b = Math.max(0, b);
+  const x = (b + Math.min(1, (age - lo[b]) / (hi[b] - lo[b]))) / labels.length;
+  return `<i class="age-mark" style="left:${(100 * x).toFixed(2)}%"><b>${Math.round(age)}</b></i>`;
+}
 function renderTraits(f) {
   const C = META.classes;
   const order = (h) => h.p.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]);
@@ -321,10 +455,10 @@ function renderTraits(f) {
     `<div class="trait"><div class="trait-head"><h4>Perceived gender</h4><strong>${esc(C.gender[gi])} · ${pct(gTop)}</strong></div>` +
     `<div class="split">${C.gender.map((_, i) => `<span style="flex:${Math.max(f.gender.p[i], 0.004)}"></span>`).join("")}</div>` +
     `<div class="split-labels">${C.gender.map((g, i) => `<span>${esc(g)} ${pct(f.gender.p[i])}</span>`).join("")}</div></div>` +
-    `<div class="trait"><div class="trait-head"><h4>Perceived age</h4><strong>${ageLab(ageTop)} years</strong></div>` +
-    `<div class="ages">${f.age.p.map((p, i) => `<div class="${i === ageTop ? "peak" : ""}" title="${ageLab(i)}: ${pct(p)}"><span style="height:${(100 * p / amax).toFixed(1)}%"></span></div>`).join("")}</div>` +
+    `<div class="trait"><div class="trait-head"><h4>Perceived age</h4><strong>${f.age_years != null ? `about ${Math.round(f.age_years)} years` : `${ageLab(ageTop)} years`}</strong></div>` +
+    `<div class="ages">${ageMark(f.age_years, C.age)}${f.age.p.map((p, i) => `<div class="${i === ageTop ? "peak" : ""}" title="${ageLab(i)}: ${pct(p)}"><span style="height:${(100 * p / amax).toFixed(1)}%"></span></div>`).join("")}</div>` +
     `<div class="age-labels">${C.age.map((a) => `<span>${a.split("-")[0]}</span>`).join("")}</div>` +
-    `<p class="set">90% range: ${range} years</p></div>`;
+    `<p class="set">Most likely range: ${ageLab(ageTop)} · 90% range: ${range} years</p></div>`;
 }
 
 document.addEventListener("DOMContentLoaded", () => init().catch((e) => toast("Could not load the app: " + e.message)));

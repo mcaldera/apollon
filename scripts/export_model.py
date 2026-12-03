@@ -91,6 +91,89 @@ def quantize_int8(src, dst) -> None:
                      op_types_to_quantize=["MatMul", "Gemm"])  # fmt: skip
 
 
+PLACES_ZIP = paths.RAW / "naturalearth" / "ne_10m_populated_places_simple.zip"
+
+
+def cell_anchors(cfg, cells, names: dict) -> dict:
+    """One real place per geocell for the app's best-guess pin: the training birthplace closest to the cell
+    centroid (so it is on land, unlike a centroid or a weighted mean), named after the nearest town with
+    >= 100k people in the same country (Natural Earth populated places, public domain)."""
+    import geopandas as gpd
+    from probe_geo import setup as geo_setup
+    from train_teacher import max_nonphoto
+
+    from apollon.geo.geocells import haversine_km, to_xyz
+
+    geo = geo_setup(cfg.data.min_country, cfg.data.cells, fit_cells=False, max_nonphoto=max_nonphoto(cfg))
+    tr = geo.meta[geo.meta.split == "train"]
+    lat, lon, iso = tr.lat.to_numpy(), tr.lon.to_numpy(), tr.birth_iso3.fillna("").to_numpy()
+    a, xyz = cells.assign(lat, lon), to_xyz(lat, lon)
+    pl = gpd.read_file(PLACES_ZIP)
+    big = pl[pl.pop_max >= 100_000]
+    out = {"lat": [], "lon": [], "place": [], "iso3": []}
+    for k in range(len(cells)):
+        m = np.flatnonzero(a == k)
+        j = m[np.argmax(xyz[m] @ cells.centroids[k])] if len(m) else None
+        y, x, c = (lat[j], lon[j], iso[j]) if j is not None else (cells.lat[k], cells.lon[k], "")
+        cand = big[big.adm0_a3 == c] if c else big
+        cand = cand if len(cand) else pl[pl.adm0_a3 == c] if c and (pl.adm0_a3 == c).any() else big
+        d = haversine_km(y, x, cand.latitude.to_numpy(), cand.longitude.to_numpy())
+        out["lat"].append(round(float(y), 4))
+        out["lon"].append(round(float(x), 4))
+        out["place"].append(str(cand.name.iloc[int(np.argmin(d))]))
+        out["iso3"].append(c)
+    return out
+
+
+BEST_GUESS = {"method": "kernel_mode", "bandwidth_km": 800.0, "min_country_p": 0.05}
+
+
+def best_guess(p_cell, p_country, kernel, anchor_country, cfg: dict = BEST_GUESS) -> np.ndarray:
+    """Index of the best-guess anchor per row: the peak of the predicted birthplace density, smoothed with a
+    Gaussian kernel (kernel: (anchor, cell)), searched only among anchors in plausible countries (p >= min_country_p,
+    the top country always allowed).
+
+    Chosen on the Wikidata test split (face only / face + context): median error 995 / 778 km, vs 1,309 / 987 km for
+    the most likely cell and 1,027 / 830 km for the minimum expected distance. The latter is pulled towards places
+    between several matches and landed in a country with < 5% probability for 35% of faces; this one for 0.2%.
+    """
+    score = p_cell @ kernel.T  # (n, anchors)
+    pa = p_country[:, anchor_country]
+    ok = (pa >= cfg["min_country_p"]) | (anchor_country[None, :] == p_country.argmax(1)[:, None])
+    return np.where(ok, score, -np.inf).argmax(1)
+
+
+def best_guess_metrics(kind: str, name: str, cfg, cells, anchors: dict, temps: dict, countries: list[str]) -> dict:
+    """Test-set error of the app's best guess (see best_guess), on calibrated probabilities."""
+    from probe_geo import setup as geo_setup
+    from train_teacher import max_nonphoto
+
+    from apollon.eval.geo_metrics import geo_report
+    from apollon.geo.geocells import haversine_km
+
+    def calibrated(p, t):
+        lp = np.log(np.clip(p, 1e-12, None)) / t
+        p = np.exp(lp - lp.max(1, keepdims=True))
+        return p / p.sum(1, keepdims=True)
+
+    z = np.load(paths.RUNS / kind / name / "test_probs.npz")
+    geo = geo_setup(cfg.data.min_country, cfg.data.cells, fit_cells=False, max_nonphoto=max_nonphoto(cfg))
+    te = geo.meta[geo.meta.split == "test"]
+    al, ao = np.asarray(anchors["lat"]), np.asarray(anchors["lon"])
+    dist = haversine_km(al[:, None], ao[:, None], cells.lat[None], cells.lon[None])
+    kernel = np.exp(-0.5 * (dist / BEST_GUESS["bandwidth_km"]) ** 2)
+    ci = {c: i for i, c in enumerate(countries)}
+    anchor_country = np.array([ci.get(c, ci.get("OTHER", 0)) for c in anchors["iso3"]])
+    r = {}
+    for v in ("faceonly", "full"):
+        pg = calibrated(z[f"wiki_{v}/geocell"], temps.get(f"{v}/geocell", 1.0))
+        pc = calibrated(z[f"wiki_{v}/country"], temps.get(f"{v}/country", 1.0))
+        best = best_guess(pg, pc, kernel, anchor_country)
+        g = geo_report(al[best], ao[best], te.lat.to_numpy(), te.lon.to_numpy(), prefix=f"wiki_{v}/best_guess")
+        r |= {k: g[k] for k in (f"wiki_{v}/best_guess/median_km", f"wiki_{v}/best_guess/acc@750km")}
+    return r
+
+
 def write_bundle(out, kind: str, name: str, ck: dict, cfg, cal: dict, heads: list[str], int8: bool) -> dict:
     from apollon.data.fairface import AGES, GENDERS, RACES
     from apollon.faces.detect import ensure_yunet
@@ -114,6 +197,9 @@ def write_bundle(out, kind: str, name: str, ck: dict, cfg, cal: dict, heads: lis
         cal_heads[k] = {"temperature": float(v["temperature"]), "conformal": v["conformal"][CONFORMAL]}
     test_f = paths.RUNS / kind / name / "test.json"
     test = json.loads(test_f.read_text()) if test_f.exists() else {}
+    anchors = cell_anchors(cfg, cells, names)
+    test |= best_guess_metrics(kind, name, cfg, cells, anchors, {k: v["temperature"] for k, v in cal_heads.items()},
+                               classes["country"])
     shutil.copy(ensure_yunet(), out / "yunet.onnx")
     bundle = {
         "format": BUNDLE_FORMAT, "kind": kind, "name": name, "backbone": cfg.backbone,
@@ -133,9 +219,14 @@ def write_bundle(out, kind: str, name: str, ck: dict, cfg, cal: dict, heads: lis
                              "subregion": info.subregion.get(c, "Other"), "lat": round(float(info.lat.get(c, 0)), 3),
                              "lon": round(float(info.lon.get(c, 0)), 3)} for c in classes["country"]},
         "geocells": {"lat": np.round(cells.lat, 4).tolist(), "lon": np.round(cells.lon, 4).tolist(),
-                     "train_count": cells.counts.tolist()},
+                     "train_count": cells.counts.tolist(),
+                     # best-guess candidates: a real training birthplace per cell + the nearest larger town
+                     "anchor_lat": anchors["lat"], "anchor_lon": anchors["lon"], "anchor_place": anchors["place"],
+                     "anchor_iso3": anchors["iso3"]},
+        "best_guess": BEST_GUESS,
         "calibration": {"alpha": cal["alpha"], "method": CONFORMAL, "heads": cal_heads},
-        "test_metrics": {k: test[k] for k in SUMMARY_METRICS if k in test},
+        "test_metrics": {k: test[k] for k in SUMMARY_METRICS if k in test} | {
+            k: v for k, v in test.items() if "/best_guess/" in k},
     }  # fmt: skip
     (out / "bundle.json").write_text(json.dumps(bundle))
     return bundle

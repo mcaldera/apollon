@@ -56,12 +56,39 @@ def make_views(aligned_u8: np.ndarray, face_mask: np.ndarray, crop: int = 224) -
     return np.ascontiguousarray(both.transpose(0, 3, 1, 2))
 
 
+AGE_MAX = 85.0  # upper end assumed for the open "70+" bin
+
+
+def age_edges(labels: list[str]) -> np.ndarray:
+    """Bin edges in years from labels like "0-2", "3-9", ..., "70+" -> [0, 3, 10, ..., 70, AGE_MAX]."""
+    lo = [float(lab.replace("+", "").split("-")[0]) for lab in labels]
+    return np.asarray([*lo, AGE_MAX])
+
+
+def age_point(p_raw: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Single best-guess age per row: the median of the age distribution, with each bin's probability spread
+    evenly over its years.
+
+    Uses the *uncalibrated* softmax (T = 1): the calibrated age head is very sharp (T ~ 0.28), which would pin
+    almost every estimate to a bin middle. On FairFace validation the estimate lands in the true bin as often as
+    the top bin (64%), and its position inside the bin is informative: in the upper half of 30-39, the true bin
+    is 40-49 for 31% of faces vs 9% in the lower half.
+    """
+    cdf = np.cumsum(p_raw, 1)
+    j = np.minimum((cdf < 0.5).sum(1), p_raw.shape[1] - 1)
+    rows = np.arange(len(p_raw))
+    below = np.where(j > 0, cdf[rows, np.maximum(j - 1, 0)], 0.0)
+    frac = np.clip((0.5 - below) / np.maximum(p_raw[rows, j], 1e-12), 0, 1)
+    return edges[j] + frac * (edges[j + 1] - edges[j])
+
+
 @dataclass
 class FaceResult:
     face: Face
     aligned: np.ndarray  # (S, S, 3) uint8 RGB, the aligned crop before the view / center crop
     probs: dict[str, np.ndarray]  # calibrated: "race", "gender", "age", "<view>/<geo head>"
     sets: dict[str, np.ndarray]  # conformal set (bool mask) per key, never empty
+    age_years: float | None = None  # single best-guess age (see age_point)
 
     def view(self, mode: str, face_mask: np.ndarray, crop: int = 224) -> np.ndarray:
         """What the model saw, as a uint8 RGB image."""
@@ -107,10 +134,14 @@ class RuntimePredictor:
         outs = [self.sess.run(self.heads, {self.input_name: x[i : i + bs]}) for i in range(0, len(x), bs)]
         return {h: np.concatenate([o[j] for o in outs]) for j, h in enumerate(self.heads)}
 
-    def predict_aligned(self, aligned_u8: np.ndarray) -> dict[str, np.ndarray]:
-        """(N, S, S, 3) uint8 RGB aligned crops -> calibrated probabilities per key."""
+    def predict_aligned(self, aligned_u8: np.ndarray, extras: dict | None = None) -> dict[str, np.ndarray]:
+        """(N, S, S, 3) uint8 RGB aligned crops -> calibrated probabilities per key.
+
+        If `extras` is given, it receives "age_years" (N,), the single best-guess age per face."""
         n = len(aligned_u8)
         lg = self.logits(make_views(aligned_u8, self.face_mask, self.crop))
+        if extras is not None and "age" in lg:
+            extras["age_years"] = age_point(softmax_t(lg["age"][:n]), age_edges(self.classes["age"]))
         probs = {}
         for h, z in lg.items():
             if h in self.ff_heads:
@@ -142,7 +173,10 @@ class RuntimePredictor:
         if not faces:
             return []
         aligned = self.align(img_rgb, faces)
-        probs = self.predict_aligned(aligned)
+        extras: dict = {}
+        probs = self.predict_aligned(aligned, extras)
         sets = self.sets(probs)
-        return [FaceResult(f, aligned[i], {k: p[i] for k, p in probs.items()}, {k: s[i] for k, s in sets.items()})
+        ages = extras.get("age_years")
+        return [FaceResult(f, aligned[i], {k: p[i] for k, p in probs.items()}, {k: s[i] for k, s in sets.items()},
+                           None if ages is None else float(ages[i]))
                 for i, f in enumerate(faces)]  # fmt: skip

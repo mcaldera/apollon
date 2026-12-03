@@ -6,6 +6,7 @@
 <title>Apollon · See where people who look like you were born</title>
 <meta name="description" content="Upload a photo and see where people with a similar-looking face were born. Photos are processed in memory and never stored.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='none' stroke='%235b3fd6' stroke-width='3'/%3E%3Cellipse cx='16' cy='16' rx='5.5' ry='13' fill='none' stroke='%235b3fd6' stroke-width='2'/%3E%3C/svg%3E">
+<script>document.documentElement.dataset.theme = localStorage.getItem("apollon-theme") || "dark";</script>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/vendor/d3.min.js" defer></script>
 <script src="/static/app.js" defer></script>
@@ -16,7 +17,13 @@
     <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/><ellipse cx="16" cy="16" rx="5.5" ry="13"/><path d="M3.5 12h25M3.5 20h25"/></svg>
     <span>Apollon</span>
   </a>
-  <nav><a href="#about">How it works</a></nav>
+  <nav>
+    <a href="#about">How it works</a>
+    <button class="theme" id="theme" aria-label="Switch light / dark theme" title="Light / dark">
+      <svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+      <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </button>
+  </nav>
 </header>
 
 <main>
@@ -70,6 +77,7 @@
         <h2 id="headline"></h2>
         <p class="matches" id="strong"></p>
         <p class="matches" id="matches"></p>
+        <div class="pills"><p class="guess-line" id="guess"></p><p class="guess-line" id="agepill" hidden></p></div>
         <ul class="legend" id="legend"></ul>
         <div class="mode">
           <span class="mode-label">Based on</span>
@@ -90,14 +98,24 @@
         </div>
         <button class="ghost" id="zoom">Show whole world</button>
       </div>
-      <div class="map" id="map"><div class="tip" id="tip" hidden></div></div>
-      <div class="map-legend"><span>Less similar</span><i id="ramp"></i><span>More similar</span></div>
+      <div class="map" id="map">
+        <div class="tip" id="tip" hidden></div>
+        <div class="map-hint" id="map-hint" hidden>Pinch or hold Ctrl / &#8984; while scrolling to zoom</div>
+        <div class="zoom-ctl"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">&minus;</button></div>
+      </div>
+      <div class="map-legend"><span>0.5%</span><i id="ramp"></i><span id="ramp-max"></span><span class="sep">·</span><span>Drag to move</span></div>
     </article>
 
     <div class="grid">
       <article class="card">
-        <h3>Regional breakdown</h3>
-        <p class="muted">Share of similar-looking people by birthplace. Click a region to expand.</p>
+        <div class="card-head">
+          <h3>Breakdown</h3>
+          <div class="seg small" id="sort" role="tablist">
+            <button data-s="region" role="tab">By region</button>
+            <button data-s="country" role="tab">By country</button>
+          </div>
+        </div>
+        <p class="muted" id="sort-hint"></p>
         <div class="tree" id="tree"></div>
       </article>
       <article class="card">

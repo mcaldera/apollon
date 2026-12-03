@@ -110,6 +110,7 @@ def build_meta(rt: RuntimePredictor) -> dict:
         "country_names": m["class_names"]["country"],
         "countries": m.get("country_info", {}),  # iso3 -> name, continent, subregion, label lat/lon
         "geocells": m["geocells"],
+        "best_guess": m.get("best_guess"),
         "test_metrics": m.get("test_metrics", {}),
     }  # fmt: skip
 
@@ -161,6 +162,7 @@ def create_app(rt: RuntimePredictor | None = None) -> FastAPI:
                 "avatar": jpeg_data_url(cv2.resize(f.view("full", r.face_mask, r.crop), (160, 160),
                                                    interpolation=cv2.INTER_AREA)),
                 **{h: head_json(f.probs[h], f.sets[h], 4) for h in FF_HEADS},
+                "age_years": None if f.age_years is None else round(f.age_years, 1),
                 "geo": geo,
             })  # fmt: skip
         return {"image": {"w": int(img.shape[1]), "h": int(img.shape[0])}, "faces": faces,
