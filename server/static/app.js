@@ -4,7 +4,8 @@
 const $ = (s) => document.querySelector(s);
 const CONTINENTS = ["Europe", "Asia", "Africa", "North America", "South America", "Oceania", "Other"]; // fixed color order
 const RACE_NAMES = { Latino_Hispanic: "Latino / Hispanic" };
-const MODE_HINT = { faceonly: "Hair, clothing and background are ignored.", full: "Also uses hair, clothing and background." };
+const MODE_HINT = { faceonly: "Face only: hair, clothing and background are grayed out. Click to see why.",
+  full: "Face + surroundings: also uses hair, clothing and background. Click to see why." };
 const W = 960, H = 470; // map viewBox
 const MIN_SHADE = 0.005, SOLO_SHADE = 0.01, NEAR_KM = 1500, STRONG = 0.05;
 // shading rule: >= 1% always; 0.5-1% only within NEAR_KM (centre to centre) of a strong match (>= 5% or the top
@@ -31,10 +32,29 @@ async function init() {
       `${pct(t["wiki_faceonly/country/acc"])} and among the top five for ${pct(t["wiki_faceonly/country/top5"])}.` +
       (t["wiki_faceonly/best_guess/median_km"] ? ` Half of its best single guesses land within ${Math.round(t["wiki_faceonly/best_guess/median_km"] / 50) * 50} km of the real birthplace.` : "");
   }
+  renderAudit(t);
   $("#model-line").textContent = `Model ${META.model.name} · trained on FairFace and Wikidata (${META.model.wiki_dataset}) · ` +
     `${META.classes.country.length - 1} countries.`;
   setupMap();
   setupGuess();
+}
+
+/* "face vs surroundings" explainer: the shortcut audit, from the bundle's test metrics (hidden if missing) */
+function renderAudit(t) {
+  const rows = [["Face only", "wiki_faceonly"], ["Surroundings only (face grayed out)", "wiki_context"],
+    ["Face + surroundings", "wiki_full"]].filter(([, k]) => t[`${k}/country/acc`] != null);
+  if (rows.length < 3) return;
+  const max = Math.max(...rows.map(([, k]) => t[`${k}/country/acc`]));
+  $("#audit-bars").innerHTML = rows.map(([label, k]) => {
+    const v = t[`${k}/country/acc`];
+    return `<div class="audit-row${k === "wiki_context" ? " ctx" : ""}"><span>${esc(label)}</span>` +
+      `<div class="audit-bar"><i style="width:${(100 * v / max).toFixed(1)}%"></i></div><b>${pct(v)}</b></div>`;
+  }).join("");
+  const ctx = t["wiki_context/country/acc"], fo = t["wiki_faceonly/country/acc"];
+  $("#audit-note").textContent = `With the face hidden, the surroundings alone still get ${pct(ctx)}, ` +
+    `${ctx >= 0.8 * fo ? "close to" : "well below"} the face alone. ` +
+    `Face and surroundings carry partly different information, so together they score highest.`;
+  $("#audit").hidden = false;
 }
 
 $("#theme").onclick = () => {
@@ -45,7 +65,12 @@ $("#theme").onclick = () => {
 };
 
 /* ------------------------------------------------------------------ upload flow */
-function show(id) { for (const v of ["landing", "loading", "result"]) $("#" + v).hidden = v !== id; window.scrollTo({ top: 0 }); }
+function show(id) {
+  for (const v of ["landing", "loading", "result"]) $("#" + v).hidden = v !== id;
+  // "How it works" (incl. face vs surroundings) belongs to a result; the landing page stays minimal
+  $("#about").hidden = $("#about-link").hidden = id !== "result";
+  window.scrollTo({ top: 0 });
+}
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 5000); }
 
 const drop = $("#drop"), file = $("#file");
@@ -179,7 +204,7 @@ function renderHero(f, geo, h) {
     b.classList.toggle("on", b.dataset.m === mode); b.setAttribute("aria-selected", b.dataset.m === mode);
     b.onclick = () => { if (mode !== b.dataset.m) { mode = b.dataset.m; render(); } };
   });
-  $("#mode-hint").textContent = MODE_HINT[mode];
+  $("#mode-help").title = MODE_HINT[mode];
   // best single guess (see setupGuess)
   const bg = bestGuess(geo.geocell.p, geo.country.p), gc = META.geocells;
   const cname = META.countries[gc.anchor_iso3[bg]]?.name || "";

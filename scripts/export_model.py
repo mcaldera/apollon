@@ -43,8 +43,10 @@ FF_HEADS = ("race", "gender", "age")
 CONFORMAL = "lac_classwise"
 SUMMARY_METRICS = ("wiki_faceonly/country/acc", "wiki_faceonly/country/top5", "wiki_faceonly/continent/acc",
                    "wiki_faceonly/geo/median_km", "wiki_full/country/acc", "wiki_full/country/top5",
-                   "wiki_full/continent/acc", "wiki_full/geo/median_km", "ff/race/acc", "ff/gender/acc",
-                   "ff/age/acc")  # fmt: skip
+                   "wiki_full/continent/acc", "wiki_full/geo/median_km",
+                   # context only (face grayed out): the app's "face vs surroundings" explainer shows the audit
+                   "wiki_context/country/acc", "wiki_context/continent/acc",
+                   "ff/race/acc", "ff/gender/acc", "ff/age/acc")  # fmt: skip
 
 
 class HeadsOnly(torch.nn.Module):
