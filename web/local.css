@@ -1,0 +1,11 @@
+/* First-run setup in the static (in-browser) build: a progress bar under the scanning face, while the model is
+   fetched and started once. Uses the page's theme variables (server/static/app.css). */
+.local-setup { width: min(360px, 90vw); margin: 32px auto 0; text-align: center; }
+.local-setup-title { min-height: 1.4em; margin: 0 0 12px; color: var(--ink); font-size: 16px; font-weight: 600; }
+.local-bar { position: relative; height: 8px; overflow: hidden; border-radius: 99px; background: var(--line); }
+.local-bar i { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: inherit;
+  background: linear-gradient(90deg, var(--brand), var(--brand-2)); transition: width .4s ease; }
+.local-bar.busy i { width: 35%; animation: local-slide 1.3s ease-in-out infinite; }
+@keyframes local-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.local-setup-note { margin: 12px 0 0; color: var(--ink-3); font-size: 13.5px; }
+#loading.local-busy .progress { display: none; } /* the analysis steps return once setup is done */
