@@ -78,6 +78,7 @@ app = [
 ]
 serve = [
     { name = "fastapi" },
+    { name = "huggingface-hub" },
     { name = "python-multipart" },
     { name = "uvicorn" },
 ]
@@ -94,6 +95,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115" },
     { name = "geopandas", specifier = ">=1.2.0" },
     { name = "gradio", marker = "extra == 'app'", specifier = ">=5.0" },
+    { name = "huggingface-hub", marker = "extra == 'serve'", specifier = ">=0.24" },
     { name = "matplotlib", specifier = ">=3.9" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "omegaconf", specifier = ">=2.3" },

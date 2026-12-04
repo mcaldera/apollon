@@ -23,6 +23,7 @@ class Release:
     teacher: str
     default_geo_mode: str = "faceonly"
     decision: str = ""
+    hf_repo: str = ""  # Hugging Face model repo the Space downloads the exported bundle from
 
     @property
     def ckdir(self) -> Path:
@@ -35,9 +36,10 @@ class Release:
 
 def load_release(path: Path = RELEASE_FILE) -> Release:
     d = yaml.safe_load(path.read_text())
-    r = Release(d["teacher"], d.get("default_geo_mode", "faceonly"), (d.get("decision") or "").strip())
+    r = Release(d["teacher"], d.get("default_geo_mode", "faceonly"), (d.get("decision") or "").strip(),
+                d.get("hf_repo") or "")  # fmt: skip
     if t := os.environ.get("APOLLON_TEACHER"):
-        r = Release(t, r.default_geo_mode, "")
+        r = Release(t, r.default_geo_mode, "")  # not the released model, so not its Hub repo either
     if r.default_geo_mode not in ("faceonly", "full"):
         raise ValueError(f"default_geo_mode must be faceonly|full, got {r.default_geo_mode!r}")
     return r

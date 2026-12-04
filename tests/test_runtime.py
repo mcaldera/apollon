@@ -168,3 +168,32 @@ def test_server_applies_exif_orientation():
     buf = io.BytesIO()
     im.save(buf, "JPEG", exif=exif.tobytes())
     assert decode(buf.getvalue()).shape == (40, 20, 3)
+
+
+def test_fetch_bundle_from_hub(bundle, tmp_path, monkeypatch):
+    """APOLLON_HF_REPO: the server downloads bundle.json, the model for its precision and the detector, nothing else."""
+    import huggingface_hub
+
+    sys.path.insert(0, str(__import__("apollon").paths.REPO_ROOT))
+    from server import app as server_app
+
+    (bundle / "model.int8.onnx").write_bytes(b"")  # in the repo but not asked for
+    fetched = []
+
+    def fake_download(repo_id, filename, *, revision=None, local_dir=None, **_):
+        assert (repo_id, revision) == ("me/teacher", "v1")
+        fetched.append(filename)
+        shutil.copy(bundle / filename, local_dir / filename)
+        return str(local_dir / filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    monkeypatch.setenv("APOLLON_HF_REPO", "me/teacher")
+    monkeypatch.setenv("APOLLON_HF_REVISION", "v1")
+    monkeypatch.setenv("APOLLON_BUNDLE", str(dest))
+    assert server_app.resolve_bundle("fp32") == dest
+    assert fetched == ["bundle.json", "model.fp32.onnx", "yunet.onnx"]
+    assert RuntimePredictor(dest, "fp32", threads=1).name == "tiny"
+    with pytest.raises(ValueError, match="no 'int8' model"):
+        server_app.fetch_bundle("me/teacher", dest, "int8", "v1")

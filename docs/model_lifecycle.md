@@ -30,11 +30,23 @@ uv run python scripts/model_card.py <name>
 
 # 6. serve: export to an ONNX bundle (checks parity with PyTorch), assemble the Space, test it locally
 APOLLON_WIKIDATA=<ver> uv run python scripts/export_model.py <name>   # -> exports/teacher/<name>/
-uv run python scripts/build_space.py                                   # -> exports/space/<name>/
-docker build -t apollon <exports>/space/<name> && docker run --rm --cpus 2 -p 127.0.0.1:7860:7860 apollon
+hf upload mcaldera/apollon-teacher <exports>/teacher/<name> . --include bundle.json --include "*.fp32.onnx" --include yunet.onnx
+hf repos tag create mcaldera/apollon-teacher v<n>                       # optional: pin it with --hf-revision v<n>
+uv run python scripts/build_space.py                                   # -> exports/space/<name>/ (code only)
+docker build -t apollon <exports>/space/<name> && docker run --rm -e HF_TOKEN --cpus 2 -p 127.0.0.1:7860:7860 apollon
+hf upload mcaldera/apollon <exports>/space/<name> . --repo-type space
 ```
 
 ## Serving
+
+**Where the weights live.** The public Space holds code only. The ONNX bundle is in the model repo
+`mcaldera/apollon-teacher` (`hf_repo` in `configs/release.yaml`), which is public but gated with manual approval:
+the model card is visible, the files are not. At startup the server downloads `bundle.json`, the detector and the
+model into `/tmp/apollon/bundle` (`APOLLON_HF_REPO`, `APOLLON_HF_REVISION`), using the Space secret `HF_TOKEN`, a
+fine-grained read token for that repo only. This takes about 50 s per cold start. Never upload weights to a public
+Space: files stay in its git history even after they are deleted. `build_space.py` refuses to put an `.onnx` file in
+a code-only Space; `--embed-weights` builds the old self-contained container.
+
 
 The web app is `server/app.py`: FastAPI with a JSON API (`/api/meta`, `/api/predict`) and the static page in
 `server/static/`. It runs `apollon.runtime.RuntimePredictor`, which needs only numpy, OpenCV and onnxruntime, no

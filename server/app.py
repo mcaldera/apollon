@@ -5,6 +5,10 @@
 
 Environment:
   APOLLON_BUNDLE      exported bundle directory (scripts/export_model.py); default: the released teacher's export
+  APOLLON_HF_REPO     Hugging Face model repo holding the bundle (e.g. mcaldera/apollon-teacher). If set, bundle.json,
+                      the detector and the model for APOLLON_PRECISION are downloaded into APOLLON_BUNDLE (default
+                      /tmp/apollon/bundle) at startup. A gated or private repo needs HF_TOKEN (a Space secret).
+  APOLLON_HF_REVISION branch, tag or commit of that repo (default: main)
   APOLLON_PRECISION   fp32 (default) | int8 (if the bundle has it)
   APOLLON_THREADS     ONNX Runtime intra-op threads (default: the container's CPU quota)
   APOLLON_MAX_FACES   faces analysed per photo (default 5)
@@ -18,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import threading
@@ -51,6 +56,41 @@ def default_bundle() -> Path:
     return paths.EXPORTS / "teacher" / load_release().teacher
 
 
+def fetch_bundle(repo: str, dest: Path, precision: str, revision: str | None = None) -> Path:
+    """Download the files a RuntimePredictor needs from a Hub model repo into dest; already-current files are kept.
+
+    The weights live in their own (gated) repo, so a public Space ships code only. huggingface_hub reads the token
+    from HF_TOKEN.
+    """
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+    def get(name: str) -> None:
+        hf_hub_download(repo, name, revision=revision, local_dir=dest)
+
+    t0 = time.perf_counter()
+    try:
+        get("bundle.json")
+        meta = json.loads((dest / "bundle.json").read_text())
+        if precision not in meta["models"]:
+            raise ValueError(f"{repo}: bundle has no {precision!r} model (has {sorted(meta['models'])})")
+        for name in (meta["models"][precision], meta["detector"]["file"]):
+            get(name)
+    except (GatedRepoError, RepositoryNotFoundError) as e:
+        raise RuntimeError(f"cannot read {repo}: set HF_TOKEN to a token with read access to it "
+                           "(on a Space: Settings -> Variables and secrets)") from e  # fmt: skip
+    log.info("bundle %s@%s -> %s in %.0f s", repo, revision or "main", dest, time.perf_counter() - t0)
+    return dest
+
+
+def resolve_bundle(precision: str) -> Path:
+    """The bundle directory to serve: fetched from APOLLON_HF_REPO if set, else APOLLON_BUNDLE or the local export."""
+    if repo := os.environ.get("APOLLON_HF_REPO"):
+        dest = Path(os.environ.get("APOLLON_BUNDLE") or "/tmp/apollon/bundle")
+        return fetch_bundle(repo, dest, precision, os.environ.get("APOLLON_HF_REVISION") or None)
+    return Path(os.environ.get("APOLLON_BUNDLE") or default_bundle())
+
+
 def available_cpus() -> int:
     """CPUs this process may really use: the cgroup quota (containers, e.g. HF Spaces) or the affinity mask.
 
@@ -72,10 +112,11 @@ def available_cpus() -> int:
 
 
 def load_predictor() -> RuntimePredictor:
-    bundle = Path(os.environ.get("APOLLON_BUNDLE") or default_bundle())
+    precision = os.environ.get("APOLLON_PRECISION", "fp32")
+    bundle = resolve_bundle(precision)
     threads = int(os.environ.get("APOLLON_THREADS") or available_cpus())
     log.info("onnxruntime threads: %d", threads)
-    return RuntimePredictor(bundle, os.environ.get("APOLLON_PRECISION", "fp32"), threads=threads)
+    return RuntimePredictor(bundle, precision, threads=threads)
 
 
 def decode(data: bytes) -> np.ndarray:

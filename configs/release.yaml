@@ -4,6 +4,9 @@
 # Swapping in a new model (any backbone / data version), see docs/model_lifecycle.md:
 #   train_teacher.py -> calibrate.py predict + fit -> phase3_exit.py -> model_card.py -> change `teacher` below.
 teacher: teacher_clip_l14_v1
+# Gated Hugging Face model repo with the released teacher's ONNX bundle. The public Space downloads it at startup
+# (scripts/build_space.py); upload a new release there before rebuilding the Space.
+hf_repo: mcaldera/apollon-teacher
 default_geo_mode: faceonly # faceonly | full  (the app's default view; both are always computed)
 decision: >-
   Accepted 2026-12-02 as the teacher for Phase 5 (reports/phase3_exit_teacher_clip_l14_v1.md). It beats the frozen
