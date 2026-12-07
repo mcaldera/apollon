@@ -8,7 +8,7 @@ All raw and processed data lives under `$APOLLON_DATA_DIR` (default `/data/tmp/a
 |---|---|---|---|---|---|
 | FairFace (`HuggingFaceM4/FairFace`) | race (7), gender, age bins | 86.7k train / 11.0k val | CC BY 4.0 | yes (attribution) | ✅ in use |
 | UTKFace | exact age | ~24k | non-commercial research | **no** | planned |
-| Wikidata + Wikimedia Commons | birthplace (+ parents') coordinates, citizenship | 351k selected (born ≥1900, ≤6k per birth country + all with parents); ~81% pass face filter | data CC0; images per-file (CC BY/BY-SA/PD), attribution to be stored | per file | ⏳ downloading (~5 days at Wikimedia's limits) |
+| Wikidata + Wikimedia Commons | birthplace (+ parents') coordinates, citizenship | 351k selected (born ≥1900, ≤6k per birth country + all with parents); 350,857 downloaded; 281k people after the face and photo filters | data CC0; images per-file (CC BY/BY-SA/PD); images are not redistributed | per file | ✅ in use (`wikidata_full`) |
 | ~~GeoFaces (MVRL, WashU)~~ | photo-location lat/lon | ~0.8M | — | — | ❌ retired by its authors ("evolving norms around the use of facial imagery"); not used, no mirrors |
 
 ## Pretrained weights
